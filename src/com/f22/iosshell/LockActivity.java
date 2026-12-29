@@ -9,6 +9,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -516,9 +519,13 @@ public final class LockActivity extends Activity
         Intent cam = new Intent(locked
                 ? MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE
                 : MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
-        // The bundled Camera, by name: with the stock one installed too the action alone would
-        // put a chooser on the Lock Screen.
-        cam.setClass(this, CameraActivity.class);
+        // The phone's own Camera, by name: with a second one installed the action alone would put a
+        // chooser on the Lock Screen.
+        for (ResolveInfo r : getPackageManager().queryIntentActivities(cam, PackageManager.MATCH_DEFAULT_ONLY)) {
+            if ((r.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0) continue;
+            cam.setClassName(r.activityInfo.packageName, r.activityInfo.name);
+            break;
+        }
         cam.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startCameraSafe(cam);
         if (mPreviewMode) finishCleanly();

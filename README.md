@@ -1,6 +1,6 @@
 # iOS Shell
 
-A lightweight, single-process iOS-inspired Android shell built with pure Android SDK Java and a `no_std` Rust core (`libiosshell.so`) — **no Gradle, no AndroidX, under 1 MB** (~638 KB APK).
+A lightweight, single-process iOS-inspired Android shell built with pure Android SDK Java and a `no_std` Rust core (`libiosshell.so`) — **no Gradle, no AndroidX, under 1 MB** (~518 KB APK).
 
 Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5.1, `720×1600`, 90 Hz) without requiring root.
 
@@ -36,9 +36,9 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 
 ### Bundled Native Apps
 
-| Phone (Dialer) | Rust Camera | Calculator | Clock (Alarms) | Clock (Timer) |
-| :---: | :---: | :---: | :---: | :---: |
-| <img src="screenshots/phone.png" width="160" alt="Bundled Phone Dialer" /> | <img src="screenshots/camera.png" width="160" alt="Rust-processed Camera" /> | <img src="screenshots/calculator.png" width="160" alt="Scientific Calculator" /> | <img src="screenshots/clock_alarms.png" width="160" alt="Alarms list" /> | <img src="screenshots/clock_timer.png" width="160" alt="Clock Timer" /> |
+| Phone (Dialer) | Calculator | Clock (Alarms) | Clock (Timer) |
+| :---: | :---: | :---: | :---: |
+| <img src="screenshots/phone.png" width="160" alt="Bundled Phone Dialer" /> | <img src="screenshots/calculator.png" width="160" alt="Scientific Calculator" /> | <img src="screenshots/clock_alarms.png" width="160" alt="Alarms list" /> | <img src="screenshots/clock_timer.png" width="160" alt="Clock Timer" /> |
 
 ## Features
 
@@ -65,16 +65,12 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Glass edge and a living status bar:** The Island's outline catches the light, tinted by what is inside, and the light runs round it as it opens and closes. The clock and battery are pushed aside by its edge and come back out from behind it, drawn in the same frame as the card. A message's picture pops up and its lines rise into place; the card is as high as they need, and springs to its new size when another one comes.
 - **Custom iOS status bar** replacing stock icons when enabled via ADB/Shizuku.
 
-### Six Bundled Native Apps
+### Five Bundled Native Apps
 - **Phone (`PhoneActivity`):** Full default-dialer role holder with Favorites, Recents, Contacts, T9 keypad search in Rust, and iOS-style in-call screen.
 - **Clock (`ClockActivity`):** World Clock, repeating Alarms, Stopwatch, and Timers synced with the Dynamic Island.
 - **Notes (`NotesActivity`):** SQLite-backed notes, folders, pinning, Recently Deleted, checklist formatting, and Rust full-text search.
 - **Calendar (`CalendarActivity`):** An offline Nepali patro for 2080–2099 BS: a swiped month with tithi and Gregorian dates, moon phase, nakshatra, sunrise and sunset (Kathmandu) for any day, a year overview, and 53 festivals and public holidays. Rust computes all of it from the positions of the Sun and the Moon.
 - **Calculator (`CalcActivity`):** Basic + scientific modes with Rust expression evaluation and persistent calculation history.
-- **Camera (`CameraActivity`):** Zero-lag 3-thread Camera2 pipeline with a multi-threaded `no_std` Rust computational photography engine (`YUV_420_888`):
-  - Instant viewfinder thumbnail (`~3–6 ms`) with background Rust processing and NV21 JPEG + EXIF saving.
-  - **Photo** (`Off` / `HDR` / `HDR+` EV-bracketed exposure fusion with handheld alignment & ghost rejection), **Night**, **40-frame streaming Astrophotography**, **Portrait** (face-aware bokeh), **Video** (1080p H.264 + stabilization + pause/resume), **Time-Lapse** (`5×`–`60×`), and **Slow-Mo** (`ConstrainedHighSpeedCaptureSession`).
-  - Four color profiles (`Pixel Natural`, `Vivid`, `Leica Moody`, `Monochrome`), sharpness control, tap-to-focus + EV slider + AE/AF lock, grid, timer, and horizon level.
 
 ## Architecture
 
@@ -91,8 +87,7 @@ ios-shell/
 │   ├── reveal.rs           # Home Screen entrance after an unlock
 │   ├── land.rs             # A bundled app shrinking into its icon
 │   ├── apps.rs             # T9 search, notes search, alarm/time formatting
-│   ├── calc.rs             # Scientific expression parser & formatter
-│   └── camera.rs           # Alignment, HDR+ fusion, Night/Astro stacker, bokeh, tone & sharpening
+│   └── calc.rs             # Scientific expression parser & formatter
 ├── src/com/f22/iosshell/   # Pure Android SDK Java UI & system integration
 ├── res/                    # Vector drawables, adaptive icons, styles, strings
 ├── build.sh                # Reproducible zero-Gradle build (cargo test -> NDK -> aapt2 -> javac -> d8 -> apksigner)
@@ -119,7 +114,7 @@ Runs host `cargo test` (80 Rust tests), compiles `libiosshell.so` (`aarch64-linu
 ```bash
 ./install.sh
 ```
-Installs `ios-shell.apk` via ADB, grants required runtime/special permissions (`CAMERA`, `RECORD_AUDIO`, contacts/call log, storage, overlay, exact alarms), enables `ShellService` (Accessibility) and `ShellNotifications` (Notification Listener), sets the default Home & Dialer roles, and applies the status bar flags.
+Installs `ios-shell.apk` via ADB, grants required runtime/special permissions (contacts/call log, storage, overlay, exact alarms), enables `ShellService` (Accessibility) and `ShellNotifications` (Notification Listener), sets the default Home & Dialer roles, and applies the status bar flags.
 
 ### Restore stock phone
 ```bash

@@ -734,13 +734,25 @@ public final class HomeActivity extends Activity {
     /**
      * Once, on a layout made before they existed: the bundled Phone, Clock, Notes and Calculator
      * take the dock and Home Screen places of the stock apps they stand in for. The stock icons
-     * are not lost, they are re-added after the last app like anything newly installed. The
-     * Camera came later, so it is adopted under a flag of its own.
+     * are not lost, they are re-added after the last app like anything newly installed.
      */
     private void adoptBundled() {
         adopt("bundled", new String[][] {{"com.samsung.android.dialer/", ".PhoneActivity"}, {"com.sec.android.app.clockpackage/", ".ClockActivity"},
                 {"com.samsung.android.app.notes/", ".NotesActivity"}, {"com.sec.android.app.popupcalculator/", ".CalcActivity"}});
-        adopt("bundledCamera", new String[][] {{"com.sec.android.app.camera/", ".CameraActivity"}});
+        // There was a bundled Camera once: the phone's own takes its place back.
+        App cam = find("com.sec.android.app.camera");
+        String old = getPackageName() + "/.CameraActivity";
+        if (cam != null && !byKey.containsKey(old)) {
+            boolean docked = dockKeys.contains(old);
+            if (docked) dockKeys.replaceAll(k -> k.equals(old) ? cam.key : k);
+            Item slot = null;
+            for (Item i : items) if (i.type == Item.APP && old.equals(i.key)) slot = i;
+            if (docked || slot != null) {
+                items.removeIf(i -> i.type == Item.APP && (cam.key.equals(i.key) || docked && old.equals(i.key)));
+                if (slot != null) slot.key = cam.key;
+                hidden.remove(cam.key);
+            }
+        }
         // The Calendar replaces Digital Patro for good: that one leaves the Home Screen (it stays in the App Library).
         if (adopt("bundledCalendar", new String[][] {{"com.rudrakx.calendar/", ".CalendarActivity"}})) {
             for (App x : apps) if (x.pkg.equals("com.rudrakx.calendar")) hidden.add(x.key);
