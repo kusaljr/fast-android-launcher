@@ -20,7 +20,7 @@ final class G {
             BT = 27, PAUSE = 28, PLAY = 29, NEXT = 30, PREV = 31, MERGE = 32, SWAP = 33,
             BACKSPACE = 34, PHONE = 35, PHONE_DOWN = 36, BELL = 37, LIST = 38, FOLDER_PLUS = 39,
             STAR_FILL = 40, VOICEMAIL = 41, ARROW_IN = 42, ARROW_OUT = 43, COPY = 44, MUSIC = 45,
-            CHEV_D = 46, SORT = 47, CALC = 48, STOP = 49, FLAG = 50, EAR = 51;
+            CHEV_D = 46, SORT = 47, CALC = 48, STOP = 49, FLAG = 50, EAR = 51, CALENDAR = 52;
 
     private static final Paint s = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Path p = new Path();
@@ -335,6 +335,13 @@ final class G {
                 c.drawLine(cx - h * 0.56f, cy - h * 0.84f, cx - h * 0.56f, cy + h * 0.86f, s);
                 poly(c, f, true, cx - h * 0.56f, cy - h * 0.78f, cx + h * 0.7f, cy - h * 0.78f, cx + h * 0.4f, cy - h * 0.34f,
                         cx + h * 0.7f, cy + h * 0.1f, cx - h * 0.56f, cy + h * 0.1f);
+                break;
+            case CALENDAR:
+                c.drawRoundRect(cx - h * 0.8f, cy - h * 0.68f, cx + h * 0.8f, cy + h * 0.8f, w * 2.4f, w * 2.4f, s);
+                c.drawLine(cx - h * 0.8f, cy - h * 0.24f, cx + h * 0.8f, cy - h * 0.24f, s);
+                c.drawLine(cx - h * 0.4f, cy - h * 0.92f, cx - h * 0.4f, cy - h * 0.56f, s);
+                c.drawLine(cx + h * 0.4f, cy - h * 0.92f, cx + h * 0.4f, cy - h * 0.56f, s);
+                for (int i = 0; i < 6; i++) c.drawCircle(cx + (i % 3 - 1) * h * 0.4f, cy + (i / 3 == 0 ? 0.1f : 0.46f) * h, w * 0.8f, f);
                 break;
             case EAR:
                 r.set(cx - h * 0.5f, cy - h * 0.86f, cx + h * 0.5f, cy + h * 0.86f);

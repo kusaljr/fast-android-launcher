@@ -88,6 +88,16 @@ public final class ShellService extends AccessibilityService {
         }
     }
 
+    /** The system's Power Off / Restart screen. False if the service is not there to ask for it. */
+    static boolean power() {
+        ShellService s = inst;
+        try {
+            return s != null && s.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private WindowManager wm;
     private Strip left, right;
     private SheetView sheet;
@@ -299,6 +309,25 @@ public final class ShellService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
         stripsOn = true;
+        hush();
+    }
+
+    private static boolean quiet;
+
+    /**
+     * While the Home Screen is being edited its "+" and "Done" stand where the time and battery are, as on
+     * iOS: the strips leave, and with them the touches they take.
+     */
+    static void quiet(boolean on) {
+        if (quiet == on) return;
+        quiet = on;
+        if (inst != null) inst.hush();
+    }
+
+    private void hush() {
+        if (left == null) return;
+        left.setVisibility(quiet ? View.GONE : View.VISIBLE);
+        right.setVisibility(quiet ? View.GONE : View.VISIBLE);
     }
 
     private void detachStrips() {
@@ -789,7 +818,7 @@ public final class ShellService extends AccessibilityService {
     }
 
     boolean barOn() {
-        return bar && stripsOn;
+        return bar && stripsOn && !quiet;
     }
 
     /** Where the glyphs of either side stand when there is no Island, from that side of the screen. */

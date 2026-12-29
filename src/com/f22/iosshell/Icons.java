@@ -29,7 +29,6 @@ import java.util.Locale;
 final class Icons {
     /** Enough for three full pages, the dock and the App Library cards. */
     static final int MAX_ICONS = 112;
-    static final String PATRO_PKG = "com.rudrakx.calendar";
 
     final int S, P, B;
     private final HomeActivity a;
@@ -115,6 +114,11 @@ final class Icons {
         }
     }
 
+    /** The Calendar's icon shows the date: draws it anew. */
+    void newDay() {
+        for (String k : cache.snapshot().keySet()) if (k.endsWith(".CalendarActivity")) cache.remove(k);
+    }
+
     void trim(boolean all) {
         if (all) cache.evictAll();
         else cache.trimToSize(cache.maxSize() / 2);
@@ -125,8 +129,9 @@ final class Icons {
                 && app.cn != null && app.cn.getClassName().endsWith(".ClockActivity");
     }
 
-    static boolean isPatro(App app) {
-        return app != null && PATRO_PKG.equals(app.pkg);
+    boolean isCalendar(App app) {
+        return app != null && app.pkg.equals(a.getPackageName())
+                && app.cn != null && app.cn.getClassName().endsWith(".CalendarActivity");
     }
 
     private Bitmap render(App app) {
@@ -135,8 +140,8 @@ final class Icons {
             Canvas c = new Canvas(src);
             if (isClock(app)) {
                 drawClockFace(c);
-            } else if (isPatro(app)) {
-                drawPatro(c);
+            } else if (isCalendar(app)) {
+                drawCalendar(c);
             } else {
                 Drawable d = null;
                 if ("de.baumann.browser".equals(app.pkg)) {
@@ -215,8 +220,8 @@ final class Icons {
         }
     }
 
-    /** Dynamic Digital Patro icon showing today's Nepali Bikram Sambat weekday and date. */
-    private void drawPatro(Canvas c) {
+    /** The Calendar's icon: today's Nepali weekday and date. */
+    private void drawCalendar(Canvas c) {
         c.drawColor(0xFFFFFFFF);
         LocalDate today = LocalDate.now();
         int dow = today.getDayOfWeek().getValue() % 7;

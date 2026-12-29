@@ -285,7 +285,7 @@ interface Page {
 }
 
 /**
- * Base of the four bundled apps: an edge-to-edge window at the panel's fastest mode, the iOS
+ * Base of the bundled apps: an edge-to-edge window at the panel's fastest mode, the iOS
  * palette, a stack of pages with the push / modal transitions, and sheets on top.
  */
 abstract class AppAct extends Activity {

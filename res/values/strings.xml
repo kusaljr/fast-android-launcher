@@ -6,5 +6,6 @@
     <string name="notes">Notes</string>
     <string name="clock">Clock</string>
     <string name="calc">Calculator</string>
+    <string name="calendar">Calendar</string>
     <string name="camera">Camera</string>
 </resources>

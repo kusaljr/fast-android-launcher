@@ -549,7 +549,7 @@ public final class HomeActivity extends Activity {
         long day = LocalDate.now().toEpochDay();
         if (force || day != lastDay) {
             lastDay = day;
-            icons.forget(Icons.PATRO_PKG);
+            icons.newDay();
             invalidateTree(root);
         }
     }
@@ -741,10 +741,15 @@ public final class HomeActivity extends Activity {
         adopt("bundled", new String[][] {{"com.samsung.android.dialer/", ".PhoneActivity"}, {"com.sec.android.app.clockpackage/", ".ClockActivity"},
                 {"com.samsung.android.app.notes/", ".NotesActivity"}, {"com.sec.android.app.popupcalculator/", ".CalcActivity"}});
         adopt("bundledCamera", new String[][] {{"com.sec.android.app.camera/", ".CameraActivity"}});
+        // The Calendar replaces Digital Patro for good: that one leaves the Home Screen (it stays in the App Library).
+        if (adopt("bundledCalendar", new String[][] {{"com.rudrakx.calendar/", ".CalendarActivity"}})) {
+            for (App x : apps) if (x.pkg.equals("com.rudrakx.calendar")) hidden.add(x.key);
+        }
     }
 
-    private void adopt(String flag, String[][] map) {
-        if (prefs.getBoolean(flag, false)) return;
+    /** True the one time it did something. */
+    private boolean adopt(String flag, String[][] map) {
+        if (prefs.getBoolean(flag, false)) return false;
         boolean any = false;
         for (String[] m : map) {
             final String ours = getPackageName() + "/" + m[1];
@@ -769,6 +774,7 @@ public final class HomeActivity extends Activity {
             }
         }
         if (any) prefs.edit().putBoolean(flag, true).apply();
+        return any;
     }
 
     private App find(String pkg) {
@@ -800,7 +806,7 @@ public final class HomeActivity extends Activity {
         return a;
     }
 
-    /** First run: Phone, Messages, Chrome, Camera in the dock; Calendar and Clock widgets up top. */
+    /** First run: Phone, Messages, Chrome, Camera in the dock; the Calendar, with its month, across the top. */
     private void seed() {
         dock.clear();
         items.clear();
@@ -814,11 +820,9 @@ public final class HomeActivity extends Activity {
         if (want[2] == null) want[2] = resolve(new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")), "browser");
         for (App a : want) if (a != null && !dock.contains(a)) dock.add(a);
 
-        for (int kind : new int[] {Builtin.CALENDAR, Builtin.CLOCK}) {
-            Item it = Item.widget(Item.BUILTIN, kind, 2, 2);
-            attach(it);
-            items.add(it);
-        }
+        Item cal = Item.widget(Item.BUILTIN, Builtin.CALENDAR, 4, 2);
+        attach(cal);
+        items.add(cal);
         ArrayList<App> rest = new ArrayList<>(apps);
         rest.removeAll(dock);
         final HashMap<App, Integer> rank = new HashMap<>();
@@ -1048,6 +1052,11 @@ public final class HomeActivity extends Activity {
         reveal.end();
         edit = on;
         editBar.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) {
+            editBar.setAlpha(0);
+            editBar.animate().alpha(1).setDuration(180);
+        }
+        ShellService.quiet(on && started);
         WindowInsetsController ic = getWindow().getInsetsController();
         if (ic != null) {
             ic.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -1074,9 +1083,9 @@ public final class HomeActivity extends Activity {
         save();
     }
 
-    /** Tapping a built-in widget opens the matching app (a patro app for the calendar). */
+    /** Tapping a built-in widget opens the matching app (ours for the calendar). */
     void openBuiltin(Item it) {
-        String[] hints = it.id == Builtin.CALENDAR ? new String[] {"patro", "calendar"}
+        String[] hints = it.id == Builtin.CALENDAR ? new String[] {".CalendarActivity"}
                 : it.id == Builtin.CLOCK ? new String[] {"clock"} : null;
         if (hints == null) {
             try {
@@ -1087,7 +1096,7 @@ public final class HomeActivity extends Activity {
         }
         for (String h : hints) {
             for (App a : apps) {
-                if ((a.pkg + " " + a.label).toLowerCase().contains(h)) {
+                if (a.key.endsWith(h) || (a.pkg + " " + a.label).toLowerCase().contains(h)) {
                     launch(a, it.view, 0, 0, Math.min(it.view.getWidth(), it.view.getHeight()));
                     return;
                 }
@@ -1521,6 +1530,7 @@ public final class HomeActivity extends Activity {
         super.onStart();
         started = true;
         shown = true;
+        ShellService.quiet(edit);
         try {
             widgetHost.startListening();
         } catch (RuntimeException ignored) {
@@ -1535,6 +1545,7 @@ public final class HomeActivity extends Activity {
         reveal.end();
         started = false;
         shown = false;
+        ShellService.quiet(false); // still editing, when a widget is being set up
         landing.end();
         flight.end();
         ShellService.gpuIdle();

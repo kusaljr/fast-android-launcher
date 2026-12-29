@@ -36,7 +36,7 @@ final class WidgetCard extends FrameLayout {
 final class Builtin extends View {
     static final int CALENDAR = 0, CLOCK = 1, BATTERY = 2;
     static final String[] NAMES = {"Calendar", "Clock", "Batteries"};
-    static final String[] SUBS = {"Nepali date · Bikram Sambat", "Analog clock", "Device battery level"};
+    static final String[] SUBS = {"Nepali date, tithi and month", "Analog clock", "Device battery level"};
 
     final int kind;
     private final BatteryManager bm;
@@ -117,22 +117,34 @@ final class Builtin extends View {
             days = today.lengthOfMonth();
         }
 
+        Patro.Day sky = bs != null ? Patro.day(today.toEpochDay()) : null;
         if (!tall) {
+            float right = Math.min(w, 2 * m + 118 * u);
             t(13 * u, U.semi, red, Paint.Align.LEFT);
-            c.drawText(weekday, m, m + 13 * u, U.text);
-            t(46 * u, U.regular, fg, Paint.Align.LEFT);
+            c.drawText(weekday, m, m + 12 * u, U.text);
+            t(50 * u, U.regular, fg, Paint.Align.LEFT);
             c.drawText(big, m - 2 * u, m + 62 * u, U.text);
-            t(13.5f * u, U.medium, fg, Paint.Align.LEFT);
-            c.drawText(line1, m, m + 88 * u, U.text);
-            if (line2 != null) {
-                t(12 * u, U.regular, grey, Paint.Align.LEFT);
-                c.drawText(line2, m, m + 107 * u, U.text);
+            if (sky != null) Patro.moon(c, right - m - 26 * u, m + 45 * u, 13 * u, sky.tithi);
+            // the rest of the date stands on the bottom margin
+            float y = h - m - (sky != null ? 53 : 19) * u;
+            t(14.5f * u, U.medium, fg, Paint.Align.LEFT);
+            c.drawText(line1, m, y, U.text);
+            if (sky != null) {
+                t(13 * u, U.medium, fg, Paint.Align.LEFT);
+                c.drawText(Patro.tithi(sky.tithi), m, y + 19 * u, U.text);
+            }
+            t(12 * u, U.regular, grey, Paint.Align.LEFT);
+            if (line2 != null) c.drawText(line2, m, y + 36 * u, U.text);
+            if (sky != null) {
+                U.fill.setColor(0xFFFF9500);
+                c.drawCircle(m + 4 * u, y + 49 * u, 3.5f * u, U.fill);
+                c.drawText(Patro.time(sky.rise) + " \u2013 " + Patro.time(sky.set), m + 13 * u, y + 53 * u, U.text);
             }
             if (!wide) return;
         }
 
-        // Month grid, Sunday first. Saturday is the weekly holiday in Nepal, so it is red.
-        float gx = tall ? m : w * 0.46f, gw = w - gx - m, top;
+        // Month grid, Sunday first. Saturdays and public holidays are red.
+        float gx = tall ? m : w * 0.41f, gw = w - gx - m, top;
         if (tall) {
             t(22 * u, U.bold, red, Paint.Align.LEFT);
             c.drawText(title, m, m + 22 * u, U.text);
@@ -142,14 +154,14 @@ final class Builtin extends View {
             }
             top = m + 34 * u;
         } else {
-            t(13 * u, U.semi, red, Paint.Align.LEFT);
-            c.drawText(monthName, gx + 4 * u, m + 13 * u, U.text);
-            top = m + 20 * u;
+            top = m * 0.7f; // the date beside it names the month
         }
+        Patro.Month mo = bs != null ? Patro.month(bs.year, bs.month) : null;
         int lead = ((dow - (day - 1)) % 7 + 7) % 7;
         int rows = (lead + days + 6) / 7;
-        float cw = gw / 7, chh = (h - top - m * 0.55f) / (rows + 1);
-        float ts = Math.min(tall ? 17 * u : 11.5f * u, chh * 0.62f);
+        float cw = gw / 7, foot = tall && sky != null ? 36 * u : 0,
+                chh = (h - top - foot - m * (tall ? 0.55f : 0.7f)) / (rows + 1);
+        float ts = Math.min(tall ? 17 * u : 14 * u, chh * 0.62f);
         for (int i = 0; i < 7; i++) {
             t(ts * 0.84f, U.semi, i == 6 && bs != null ? U.alpha(red, 0.8f) : grey, Paint.Align.CENTER);
             c.drawText(head[i], gx + cw * (i + 0.5f), top + chh * 0.5f + ts * 0.34f, U.text);
@@ -162,10 +174,20 @@ final class Builtin extends View {
                 U.fill.setColor(red);
                 c.drawCircle(x, y, Math.min(cw, chh) * 0.47f, U.fill);
             }
-            int col = now ? 0xFFFFFFFF : cell % 7 == 6 && bs != null ? red : fg;
+            int col = now ? 0xFFFFFFFF : mo != null && mo.off[dnum] ? red : fg;
             t(ts, now ? U.semi : U.medium, col, Paint.Align.CENTER);
             c.drawText(bs != null ? Bs.num(dnum) : String.valueOf(dnum), x, y + ts * 0.36f, U.text);
         }
+        if (foot == 0) return;
+        float y = h - m - 8 * u;
+        Patro.moon(c, m + 10 * u, y, 10 * u, sky.tithi);
+        t(15 * u, U.medium, fg, Paint.Align.LEFT);
+        c.drawText(Patro.tithi(sky.tithi), m + 28 * u, y + 5 * u, U.text);
+        t(14 * u, U.regular, grey, Paint.Align.RIGHT);
+        String sun = Patro.time(sky.rise) + " \u2013 " + Patro.time(sky.set);
+        c.drawText(sun, w - m, y + 5 * u, U.text);
+        U.fill.setColor(0xFFFF9500);
+        c.drawCircle(w - m - U.text.measureText(sun) - 11 * u, y, 4.5f * u, U.fill);
     }
 
     private static void clock(Canvas c, float w, float h) {

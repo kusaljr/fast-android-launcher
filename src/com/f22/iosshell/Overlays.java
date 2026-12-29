@@ -427,7 +427,7 @@ final class Row extends View {
 
         float is = d.top ? U.dp(46) : U.dp(38), il = side + U.dp(12), it = (h - is) / 2;
         if (d.builtin >= 0) {
-            float full = U.dp(150), k = is / full;
+            float full = U.dp(168), k = is / full;
             c.save();
             c.translate(il, it);
             c.scale(k, k);

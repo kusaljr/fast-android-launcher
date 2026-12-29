@@ -40,6 +40,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.telephony.SignalStrength;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
 import android.view.Choreographer;
@@ -270,14 +273,17 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     // live system state (strings are rebuilt only when the underlying value changes)
-    private String time = "", date = "", battPct = "", battSub = "";
+    private String time = "", date = "", battPct = "", battSub = "", carrier = "";
+    /** Focus as the tile spells it, on two lines. */
+    private String focus1 = "", focus2 = "";
+    private int signal;
     private String mediaTitle = "Not Playing", mediaSub = "";
     /** Album art of the current track, held only while the sheet is up; null shows the note glyph. */
     private BitmapShader cover;
     private int coverPx, coverGen;
     private final Paint pCover = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Matrix coverM = new Matrix();
-    private boolean charging, playing, hasMedia, torch, dnd, rotLock, wifiOn, cellOn;
+    private boolean charging, playing, hasMedia, torch, air, dnd, rotLock, wifiOn, cellOn;
     private float battLevel = 1;
     private int lastB = -1, lastVol = -1, maxVol = 15;
     private SimpleDateFormat fTime, fDate;
@@ -446,7 +452,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 new int[] {0xC8101526, 0xD6080A10, 0xE8040508}, new float[] {0f, 0.55f, 1f},
                 Shader.TileMode.CLAMP));
         pBackF.setShader(new RadialGradient(w * 0.5f, h * 0.30f, Math.max(w, h) * 0.78f,
-                new int[] {0x6E0E1322, 0x8A080A12, 0xB4040508}, new float[] {0f, 0.55f, 1f},
+                new int[] {0x540E1322, 0x70080A12, 0x98040508}, new float[] {0f, 0.55f, 1f},
                 Shader.TileMode.CLAMP));
         for (N n : ShellNotifications.all) n.laid = false;
         if (started) rebuild(false);
@@ -858,13 +864,11 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         ContentResolver cr = ctx.getContentResolver();
         fRows = 0;
         switch (id) {
-            case Core.AIR: {
-                boolean air = Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+            case Core.AIR:
                 head(Glass.I_AIR, Glass.ORANGE, Glass.WHITE, air, "Airplane Mode", air ? "On" : "Off");
                 link("Airplane Mode Settings", new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS));
                 link("Connections", new Intent(Settings.ACTION_WIRELESS_SETTINGS));
                 break;
-            }
             case Core.CELL:
                 head(Glass.I_CELL, Glass.GREEN, Glass.WHITE, cellOn, "Mobile Data", cellOn ? "On" : "Off");
                 link("Internet Panel", new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
@@ -917,13 +921,22 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 break;
             }
             case Core.FLASH:
-                head(Glass.I_FLASH, Glass.WARM, Glass.AMBER, torch, "Flashlight", torch ? "On" : "Off");
+                head(Glass.I_FLASH, Glass.PEARL, Glass.BLUE, torch, "Flashlight", torch ? "On" : "Off");
                 row(torch ? "Turn Flashlight Off" : "Turn Flashlight On", A_TAP, false);
                 break;
             case Core.ROT:
                 head(Glass.I_ROT, Glass.PEARL, Glass.RED, rotLock, "Rotation Lock", rotLock ? "On" : "Off");
                 row(rotLock ? "Unlock Rotation" : "Lock Rotation", A_TAP, false);
                 link("Display Settings", new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+                break;
+            case Core.MIRROR:
+                head(Glass.I_MIRROR, 0, Glass.WHITE, false, "Screen Mirroring", "");
+                row("Choose a Screen", A_TAP, false);
+                break;
+            case Core.POWER:
+                head(Glass.I_POWER, 0, Glass.WHITE, false, "Power", "");
+                row("Power Off or Restart", A_TAP, false);
+                link("Battery Settings", new Intent(Intent.ACTION_POWER_USAGE_SUMMARY));
                 break;
             case Core.DND: {
                 int f = nm.getCurrentInterruptionFilter();
@@ -1171,6 +1184,12 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             case Core.SETT:
                 launch(new Intent(Settings.ACTION_SETTINGS));
                 break;
+            case Core.MIRROR:
+                launch(new Intent(Settings.ACTION_CAST_SETTINGS));
+                break;
+            case Core.POWER:
+                if (ShellService.power()) Core.nativeClose(0);
+                break;
             case Core.CLEAR:
                 Core.nativeClearAll();
                 break;
@@ -1281,7 +1300,8 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     private void refresh(boolean instant) {
         int ins = instant ? 1 : 0;
         ContentResolver cr = ctx.getContentResolver();
-        boolean air = Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+        air = Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+        network();
         cellOn = !air && Settings.Global.getInt(cr, "mobile_data", 1) != 0;
         try {
             wifiOn = wifi.isWifiEnabled();
@@ -1297,6 +1317,10 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         int filter = nm.getCurrentInterruptionFilter();
         dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
                 && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
+        boolean alarms = filter == NotificationManager.INTERRUPTION_FILTER_ALARMS,
+                silence = filter == NotificationManager.INTERRUPTION_FILTER_NONE;
+        focus1 = alarms ? "Alarms" : silence ? "Total" : "Do Not";
+        focus2 = alarms ? "Only" : silence ? "Silence" : "Disturb";
         Core.nativeSetActive(Core.AIR, air ? 1 : 0, ins);
         Core.nativeSetActive(Core.CELL, cellOn ? 1 : 0, ins);
         Core.nativeSetActive(Core.WIFI, wifiOn ? 1 : 0, ins);
@@ -1316,6 +1340,32 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             Core.nativeSetSlider(1, vol / (float) maxVol, ins);
         }
         refocus();
+    }
+
+    /** The name and the strength of the network, from the SIM that is used for data. */
+    private void network() {
+        carrier = "";
+        signal = 0;
+        if (air) {
+            carrier = "Airplane Mode";
+            return;
+        }
+        try {
+            TelephonyManager tm = ctx.getSystemService(TelephonyManager.class);
+            int sub = SubscriptionManager.getDefaultDataSubscriptionId();
+            if (sub != SubscriptionManager.INVALID_SUBSCRIPTION_ID) tm = tm.createForSubscriptionId(sub);
+            carrier = tm.getNetworkOperatorName();
+            if (carrier == null || carrier.isEmpty()) {
+                carrier = tm.getSimState() == TelephonyManager.SIM_STATE_ABSENT ? "No SIM" : "No Service";
+                return;
+            }
+            SignalStrength ss = tm.getSignalStrength();
+            if (ss != null) signal = ss.getLevel();
+        } catch (Throwable ignored) {
+        }
+        g.pText.setTypeface(Glass.MED);
+        g.pText.setTextSize(14 * d);
+        carrier = fit(carrier, info[2] * 0.5f);
     }
 
     private void pickSession() {
@@ -1398,12 +1448,12 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             } catch (Throwable ignored) {
             }
         }
-        float tw = info[14] * 0.82f, sc = info[5];
+        float tw = info[14] * 0.79f, sc = info[5];
         g.pText.setTypeface(Glass.MED);
         g.pText.setTextSize(15 * d * sc);
         mediaTitle = fit(t == null || t.isEmpty() ? "Not Playing" : t, tw);
         g.pText.setTypeface(Glass.REG);
-        g.pText.setTextSize(12.5f * d * sc);
+        g.pText.setTextSize(13 * d * sc);
         mediaSub = fit(s == null ? "" : s, tw);
         if (fId == Core.MEDIA) refocus();
     }
@@ -1541,12 +1591,14 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             drawCC(c);
             c.restore();
         }
-        if (!ccOnly) { // page dots
-            float dy = H - 20 * d, p = Math.max(0, Math.min(1, page));
+        // Page dots belong to Notification Center and to the way across; Control Center has none.
+        float p = Math.max(0, Math.min(1, page)), da = Math.min(1, 2 * (1 - p));
+        if (!ccOnly && da > 0.01f) {
+            float dy = H - 20 * d;
             g.pFill.setColor(Glass.WHITE);
-            g.pFill.setAlpha((int) (70 + 150 * (1 - p)));
+            g.pFill.setAlpha((int) (da * (70 + 150 * (1 - p))));
             c.drawCircle(W / 2f - 6 * d, dy, 2.6f * d, g.pFill);
-            g.pFill.setAlpha((int) (70 + 150 * p));
+            g.pFill.setAlpha((int) (da * (70 + 150 * p)));
             c.drawCircle(W / 2f + 6 * d, dy, 2.6f * d, g.pFill);
         }
         if (o[5] > 0.01f) drawSheen(c, page);
@@ -1569,16 +1621,40 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         c.restore();
     }
 
-    private void mediaBtn(Canvas c, int id, int icon) {
+    /** A toggle inside the connectivity pod: flat, since the glass is the pod's. */
+    private void dot(Canvas c, int id, int icon, int onBg, float iconK) {
         int b = HDR + id * EL;
-        float w = o[b + 2], sc = o[b + 4];
+        float w = o[b + 2];
+        enter(c, b);
+        g.pFill.setColor(Glass.mix(0x2EFFFFFF, onBg, o[b + 5]));
+        c.drawCircle(0, 0, w / 2, g.pFill);
+        g.icon(c, icon, 0, 0, w * iconK, Glass.WHITE, 1);
+        c.restore();
+    }
+
+    /** A small round button on its own: so little glass shows only by its edge, which is lit twice. */
+    private void drop(Canvas c, int id, int icon, float iconK) {
+        int b = HDR + id * EL;
+        float w = o[b + 2];
+        Glass.Shape sh = g.shape(w, w, w / 2);
+        enter(c, b);
+        g.glass(c, sh, 0, 0, 1);
+        g.rim(c, sh, 1);
+        g.icon(c, icon, 0, 0, w * iconK, Glass.WHITE, 1);
+        c.restore();
+    }
+
+    /** A bare glyph that is a button; a soft disc shows under it while it is pressed. */
+    private void glyph(Canvas c, int id, int icon, float size, float a) {
+        int b = HDR + id * EL;
+        float sc = o[b + 4];
         enter(c, b);
         if (sc < 0.995f) {
             g.pFill.setColor(Glass.WHITE);
             g.pFill.setAlpha((int) Math.min(60, (1 - sc) * 900));
-            c.drawCircle(0, 0, w * 0.5f, g.pFill);
+            c.drawCircle(0, 0, Math.min(o[b + 2], o[b + 3]) * 0.5f, g.pFill);
         }
-        g.icon(c, icon, 0, 0, w * 0.46f, Glass.WHITE, hasMedia ? 1f : 0.42f);
+        g.icon(c, icon, 0, 0, size, Glass.WHITE, a);
         c.restore();
     }
 
@@ -1603,7 +1679,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         }
         g.rim(c, sh, 1);
         float iy = h / 2 - w * 0.5f, is = w * 0.46f;
-        int col = val * h > w * 0.5f ? Glass.INK : Glass.WHITE;
+        int col = val * h > w * 0.5f ? s == 0 ? Glass.AMBER : Glass.BLUE : Glass.WHITE;
         if (s == 0) {
             float k = 0.72f + 0.38f * val; // sun grows with brightness
             g.icon(c, Glass.I_SUN, 0, iy, is * k, col, 1);
@@ -1619,89 +1695,90 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     }
 
     private void drawCC(Canvas c) {
-        float x0 = info[0], cw = info[2], s = info[5], big = info[14];
+        float x0 = info[0], cw = info[2], s = info[5], big = info[14], rad = info[15];
         float ds = d * s;
 
-        // status strip
-        float sy = info[12];
-        g.text(c, time, x0 + 4 * d, sy + 5.5f * d, 15.5f * d, Glass.MED, Glass.WHITE, 1, Paint.Align.LEFT);
-        float pw = 128 * d, ph = 27 * d;
-        c.save();
-        c.translate(x0 + cw - pw / 2, sy);
-        g.glass(c, g.shape(pw, ph, ph / 2), 0, 0, 1);
-        g.icon(c, Glass.I_BARS, -pw / 2 + 19 * d, 0, 14 * d, Glass.WHITE, cellOn ? 1f : 0.3f);
-        g.icon(c, Glass.I_WIFI, -pw / 2 + 40 * d, -1 * d, 15 * d, Glass.WHITE, wifiOn ? 1f : 0.3f);
-        g.text(c, battPct, pw / 2 - 40 * d, 4.5f * d, 12.5f * d, Glass.MED, Glass.WHITE, 1, Paint.Align.RIGHT);
-        g.battery(c, pw / 2 - 22 * d, 0, 27 * d, battLevel,
+        // the corners beside the camera, and the status line under it
+        drop(c, Core.SETT, Glass.I_GEAR, 0.52f);
+        drop(c, Core.POWER, Glass.I_POWER, 0.46f);
+        float sy = info[12], x = x0 + 3 * d;
+        if (air) {
+            g.icon(c, Glass.I_AIR, x + 7 * d, sy, 15 * d, Glass.WHITE, 1);
+        } else {
+            g.pFill.setColor(Glass.WHITE);
+            for (int i = 0; i < 4; i++) {
+                float bx = x + i * 4.5f * d;
+                g.pFill.setAlpha(i < signal ? 255 : 80);
+                c.drawRoundRect(bx, sy + (1.2f - 2.3f * i) * d, bx + 3.1f * d, sy + 5.2f * d, d, d, g.pFill);
+            }
+        }
+        g.text(c, carrier, x + 23 * d, sy + 5 * d, 14 * d, Glass.MED, Glass.WHITE, 1, Paint.Align.LEFT);
+        int b = HDR + Core.BATT * EL;
+        enter(c, b);
+        x = o[b + 2] / 2 - 3 * d;
+        g.battery(c, x - 12 * d, 0, 27 * d, battLevel,
                 charging ? Glass.GREEN : battLevel <= 0.2f ? Glass.RED : Glass.WHITE, 1);
+        g.text(c, battPct, x - 30 * d, 5 * d, 14 * d, Glass.MED, Glass.WHITE, 1, Paint.Align.RIGHT);
+        if (wifiOn) g.icon(c, Glass.I_WIFI, x - 45 * d - g.pText.measureText(battPct), -0.5f * d, 16 * d, Glass.WHITE, 1);
         c.restore();
 
-        // connectivity pod
-        int b = HDR + Core.POD * EL;
-        Glass.Shape card = g.shape(big, big, 28 * ds);
+        // connectivity
+        b = HDR + Core.POD * EL;
+        Glass.Shape card = g.shape(big, big, rad);
         enter(c, b);
-        g.shadow(c, card, 1);
         g.glass(c, card, 0, 0, 1);
         c.restore();
-        toggle(c, Core.AIR, Glass.I_AIR, Glass.ORANGE, Glass.WHITE, 0.52f);
-        toggle(c, Core.CELL, Glass.I_CELL, Glass.GREEN, Glass.WHITE, 0.56f);
-        toggle(c, Core.WIFI, Glass.I_WIFI, Glass.BLUE, Glass.WHITE, 0.54f);
-        toggle(c, Core.BT, Glass.I_BT, Glass.BLUE, Glass.WHITE, 0.56f);
+        dot(c, Core.AIR, Glass.I_AIR, Glass.ORANGE, 0.52f);
+        dot(c, Core.CELL, Glass.I_CELL, Glass.GREEN, 0.56f);
+        dot(c, Core.WIFI, Glass.I_WIFI, Glass.BLUE, 0.54f);
+        dot(c, Core.BT, Glass.I_BT, Glass.BLUE, 0.56f);
 
-        // media card
+        // now playing
         b = HDR + Core.MEDIA * EL;
         enter(c, b);
-        g.shadow(c, card, 1);
         g.glass(c, card, 0, 0, 1);
-        float l = -big / 2 + big * 0.09f, t = -big / 2 + big * 0.09f, as = big * 0.27f;
-        if (!cover(c, l, t, as, as * 0.2f)) {
+        float l = -big / 2 + big * 0.105f, t = l, as = big * 0.28f;
+        if (!cover(c, l, t, as, as * 0.22f)) {
             g.pFill.setColor(hasMedia ? 0x40FFFFFF : 0x24FFFFFF);
-            c.drawRoundRect(l, t, l + as, t + as, as * 0.28f, as * 0.28f, g.pFill);
+            c.drawRoundRect(l, t, l + as, t + as, as * 0.22f, as * 0.22f, g.pFill);
             g.icon(c, Glass.I_NOTE, l + as / 2, t + as / 2, as * 0.62f, Glass.WHITE, hasMedia ? 0.95f : 0.5f);
         }
-        g.text(c, mediaTitle, l, t + as + 22 * ds, 15 * ds, Glass.MED, Glass.WHITE, hasMedia ? 1f : 0.6f, Paint.Align.LEFT);
-        g.text(c, mediaSub, l, t + as + 39 * ds, 12.5f * ds, Glass.REG, Glass.WHITE, 0.6f, Paint.Align.LEFT);
+        g.text(c, mediaTitle, l, t + as + 20 * ds, 15 * ds, Glass.MED, Glass.WHITE, hasMedia ? 1f : 0.6f, Paint.Align.LEFT);
+        g.text(c, mediaSub, l, t + as + 36.5f * ds, 13 * ds, Glass.REG, Glass.WHITE, 0.6f, Paint.Align.LEFT);
         c.restore();
-        mediaBtn(c, Core.PREV, Glass.I_PREV);
-        mediaBtn(c, Core.PLAY, playing ? Glass.I_PAUSE : Glass.I_PLAY);
-        mediaBtn(c, Core.NEXT, Glass.I_NEXT);
+        float ma = hasMedia ? 1f : 0.42f, ms = big * 0.125f;
+        glyph(c, Core.PREV, Glass.I_PREV, ms, ma);
+        glyph(c, Core.PLAY, playing ? Glass.I_PAUSE : Glass.I_PLAY, ms * 1.15f, ma);
+        glyph(c, Core.NEXT, Glass.I_NEXT, ms, ma);
 
-        // Do Not Disturb pill
+        toggle(c, Core.ROT, Glass.I_ROT, Glass.PEARL, Glass.RED, 0.52f);
+        toggle(c, Core.MIRROR, Glass.I_MIRROR, 0, Glass.WHITE, 0.44f);
+
+        // Focus: its name while it is off, white with the name of the mode while it is on
         b = HDR + Core.DND * EL;
         float w = o[b + 2], h = o[b + 3], glow = o[b + 5];
         enter(c, b);
-        g.glass(c, g.shape(w, h, h / 2), glow * 0.26f, Glass.INDIGO, 1);
-        float icx = -w / 2 + h / 2;
-        g.pFill.setColor(Glass.mix(0x30FFFFFF, Glass.INDIGO, glow));
+        g.glass(c, g.shape(w, h, h / 2), glow, Glass.PEARL, 1);
+        float icx = -w / 2 + h / 2, tx = -w / 2 + h * 0.94f;
+        g.pFill.setColor(Glass.mix(0x2EFFFFFF, Glass.INDIGO, glow));
         c.drawCircle(icx, 0, h * 0.33f, g.pFill);
-        g.icon(c, Glass.I_MOON, icx, 0, h * 0.38f, Glass.WHITE, 1);
-        float tx = -w / 2 + h * 0.98f;
-        g.text(c, "Focus", tx, -1.5f * ds, 15 * ds, Glass.MED, Glass.WHITE, 1, Paint.Align.LEFT);
-        g.text(c, dnd ? "Do Not Disturb" : "Off", tx, 15.5f * ds, 11.5f * ds, Glass.REG, Glass.WHITE, 0.62f, Paint.Align.LEFT);
+        g.icon(c, Glass.I_MOON, icx, 0, h * 0.36f, Glass.WHITE, 1);
+        int ink = Glass.mix(Glass.WHITE, Glass.INK, glow);
+        if (dnd) {
+            g.text(c, focus1, tx, -3.5f * ds, 15 * ds, Glass.MED, ink, 1, Paint.Align.LEFT);
+            g.text(c, focus2, tx, 14 * ds, 15 * ds, Glass.MED, ink, 1, Paint.Align.LEFT);
+        } else {
+            g.text(c, "Focus", tx, 5.4f * ds, 15 * ds, Glass.MED, ink, 1, Paint.Align.LEFT);
+        }
         c.restore();
 
-        toggle(c, Core.FLASH, Glass.I_FLASH, Glass.WARM, Glass.AMBER, 0.5f);
-        toggle(c, Core.ROT, Glass.I_ROT, Glass.PEARL, Glass.RED, 0.56f);
         slider(c, Core.BRIGHT, 0);
         slider(c, Core.VOL, 1);
 
-        // battery / thermal pill
-        b = HDR + Core.BATT * EL;
-        w = o[b + 2];
-        h = o[b + 3];
-        enter(c, b);
-        g.glass(c, g.shape(w, h, h / 2), o[b + 5] * 0.2f, Glass.GREEN, 1);
-        float bx = -w / 2 + 40 * ds;
-        g.battery(c, bx, 0, 40 * ds, battLevel, charging ? Glass.GREEN : battLevel <= 0.2f ? Glass.RED : Glass.WHITE, 1);
-        if (charging) g.icon(c, Glass.I_BOLT, bx - 2 * ds, 0, 13 * ds, Glass.INK, 1);
-        g.text(c, battPct, bx + 28 * ds, 6.2f * ds, 18 * ds, Glass.MED, Glass.WHITE, 1, Paint.Align.LEFT);
-        g.text(c, battSub, w / 2 - 22 * ds, 4.8f * ds, 13.5f * ds, Glass.REG, Glass.WHITE, 0.7f, Paint.Align.RIGHT);
-        c.restore();
-
-        toggle(c, Core.CAM, Glass.I_CAM, 0, Glass.WHITE, 0.5f);
-        toggle(c, Core.CALC, Glass.I_CALC, 0, Glass.WHITE, 0.5f);
-        toggle(c, Core.CLOCK, Glass.I_TIMER, 0, Glass.WHITE, 0.52f);
-        toggle(c, Core.SETT, Glass.I_GEAR, 0, Glass.WHITE, 0.52f);
+        toggle(c, Core.FLASH, Glass.I_FLASH, Glass.PEARL, Glass.BLUE, 0.46f);
+        toggle(c, Core.CLOCK, Glass.I_TIMER, 0, Glass.WHITE, 0.48f);
+        toggle(c, Core.CALC, Glass.I_CALC, 0, Glass.WHITE, 0.44f);
+        toggle(c, Core.CAM, Glass.I_CAM, 0, Glass.WHITE, 0.48f);
     }
 
     private void drawNC(Canvas c) {
@@ -1777,9 +1854,10 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         g.sheen.setLocalMatrix(g.m);
         g.pSheen.setShader(g.sheen);
         if (page > 0.5f) {
-            float ox = o[18], oy = o[19], rc = 28 * d * info[5];
+            float ox = o[18], oy = o[19], rc = info[15];
             for (int id = 0; id < Core.CLEAR; id++) {
-                if (id >= Core.PREV && id <= Core.NEXT) continue;
+                if (id >= Core.AIR && id <= Core.BT || id >= Core.PREV && id <= Core.NEXT) continue; // no glass of their own
+                if (id == Core.BATT) continue;
                 int b = HDR + id * EL;
                 float w = o[b + 2], h = o[b + 3];
                 float r = (id == Core.POD || id == Core.MEDIA) ? rc : Math.min(w, h) / 2;

@@ -16,7 +16,7 @@ use core::ptr;
 /// How far (dp) the liquid edge can sag below its sides, under the finger.
 const SAG_DP: f32 = 78.0;
 
-pub const N_EL: usize = 20;
+pub const N_EL: usize = 22;
 pub const MAXN: usize = 24;
 pub const MAXS: usize = 64;
 pub const OUT_HDR: usize = 32;
@@ -47,7 +47,12 @@ const ROT: usize = 12;
 const DND: usize = 13;
 const BATT: usize = 14;
 const CAM: usize = 15;
-const CLEAR: usize = 19;
+const CALC: usize = 16;
+const CLOCK: usize = 17;
+const SETT: usize = 18;
+const MIRROR: usize = 19;
+const POWER: usize = 20;
+const CLEAR: usize = 21;
 
 const K_INERT: u8 = 0;
 const K_BUTTON: u8 = 1;
@@ -306,13 +311,18 @@ impl Engine {
         let (w, h, d) = (self.w, self.h, self.d);
         let m = 22.0 * d;
         let mut cw = minf(w - 2.0 * m, 400.0 * d);
-        let top = self.sb + 50.0 * d;
+        // As on an iPhone: Settings and Power in the corners, the status line under them, then the
+        // grid, an eighth of the way down. `air` keeps all of it off the edge of a tall screen; what
+        // is left over stays free at the bottom, where the thumb pushes the glass away.
+        let air = if h > w { 0.028 * h } else { 0.0 };
+        let line = self.sb + 14.0 * d + 1.2 * air;
+        let top = line + 21.0 * d + 0.5 * air;
         let avail = h - top - 26.0 * d;
         let mut s = 1.0;
         let total_of = |cw: f32, s: f32| {
             let gap = 14.0 * d * s;
             let u = (cw - 3.0 * gap) / 4.0;
-            2.0 * (2.0 * u + gap) + 56.0 * d * s + u + 3.0 * gap
+            2.0 * (2.0 * u + gap) + u + 2.0 * gap
         };
         let t0 = total_of(cw, s);
         if t0 > avail {
@@ -324,12 +334,18 @@ impl Engine {
         let gap = 14.0 * d * s;
         let u = (cw - 3.0 * gap) / 4.0;
         let big = 2.0 * u + gap;
-        let bh = 56.0 * d * s;
-        let total = 2.0 * big + bh + u + 3.0 * gap;
         let x0 = (w - cw) * 0.5;
-        let y0 = top + maxf(0.0, avail - total) * 0.30;
+        let y0 = top;
+        let rad = big * 0.25;
 
-        // Row A: connectivity pod | media card
+        // two drops of glass, flush with the sides of the grid
+        let k = minf(36.0 * d, self.sb - 2.0 * d + air);
+        let ky = maxf(0.0, self.sb * 0.5 + 1.5 * d + 0.8 * air - k * 0.5);
+        self.set_el(SETT, x0, ky, k, k, K_BUTTON, 1);
+        self.set_el(POWER, x0 + cw - k, ky, k, k, K_BUTTON, 1);
+        self.set_el(BATT, x0 + cw - 100.0 * d, line - 13.0 * d, 100.0 * d, 26.0 * d, K_BUTTON, 1);
+
+        // Rows 1 and 2: connectivity pod | now playing
         self.set_el(POD, x0, y0, big, big, K_INERT, 1);
         let pad = big * 0.105;
         let c = (big - 3.0 * pad) * 0.5;
@@ -342,22 +358,19 @@ impl Engine {
         let bs = big * 0.27;
         for k in 0..3 {
             let cx = mx + big * (0.2 + 0.3 * k as f32);
-            self.set_el(PREV + k, cx - bs * 0.5, y0 + big * 0.745 - bs * 0.5, bs, bs, K_BUTTON, 1);
+            self.set_el(PREV + k, cx - bs * 0.5, y0 + big * 0.81 - bs * 0.5, bs, bs, K_BUTTON, 1);
         }
-        // Row B: DND pill + flashlight/rotation | brightness + volume capsules
+        // Rows 3 and 4: rotation lock and mirroring over Focus | brightness and volume
         let y1 = y0 + big + gap;
-        self.set_el(DND, x0, y1, big, u, K_BUTTON, 1);
-        self.set_el(FLASH, x0, y1 + u + gap, u, u, K_BUTTON, 1);
-        self.set_el(ROT, x0 + u + gap, y1 + u + gap, u, u, K_BUTTON, 1);
+        self.set_el(ROT, x0, y1, u, u, K_BUTTON, 1);
+        self.set_el(MIRROR, x0 + u + gap, y1, u, u, K_BUTTON, 1);
+        self.set_el(DND, x0, y1 + u + gap, big, u, K_BUTTON, 1);
         self.set_el(BRIGHT, mx, y1, u, big, K_SLIDER, 1);
         self.set_el(VOL, mx + u + gap, y1, u, big, K_SLIDER, 1);
-        // Row C: battery / thermal pill
+        // Row 5: flashlight, timer, calculator, camera
         let y2 = y1 + big + gap;
-        self.set_el(BATT, x0, y2, cw, bh, K_BUTTON, 1);
-        // Row D: quick-launch circles
-        let y3 = y2 + bh + gap;
-        for k in 0..4 {
-            self.set_el(CAM + k, x0 + k as f32 * (u + gap), y3, u, u, K_BUTTON, 1);
+        for (k, id) in [FLASH, CLOCK, CALC, CAM].into_iter().enumerate() {
+            self.set_el(id, x0 + k as f32 * (u + gap), y2, u, u, K_BUTTON, 1);
         }
 
         // Notification Center
@@ -392,10 +405,10 @@ impl Engine {
             self.list_top,
             self.card_x,
             self.card_w,
-            self.sb + 22.0 * d,
+            line,
             self.travel,
             big,
-            bh,
+            rad,
         ];
         self.retarget_cards();
     }
@@ -452,7 +465,7 @@ impl Engine {
         let pad = 3.0 * self.d;
         if self.page.x > 0.5 {
             let (lx, ly) = (x - ccx, y - ccy);
-            const ORDER: [usize; 19] = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 5, 0];
+            const ORDER: [usize; 21] = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 5, 0];
             for &i in ORDER.iter() {
                 let e = &self.els[i];
                 let p = if e.kind == K_INERT { 0.0 } else { pad };
@@ -887,7 +900,7 @@ impl Engine {
         if self.f_id != id {
             let e = self.els[id as usize];
             let (_, _, ccx, ccy) = self.origins();
-            let rad = if id as usize == MEDIA { 28.0 * d * self.info[5] } else { minf(e.w, e.h) * 0.5 };
+            let rad = if id as usize == MEDIA { self.info[15] } else { minf(e.w, e.h) * 0.5 };
             self.f_src = [ccx + e.x, ccy + e.y, e.w, e.h, rad];
             self.f_w.snap(0.0);
             self.f_h.snap(0.0);
@@ -1412,14 +1425,15 @@ fn squircle(w: f32, h: f32, r: f32, out: &mut W) {
     }
 }
 
-pub const N_ICONS: i32 = 27;
+pub const N_ICONS: i32 = 29;
 
 /// Icon glyphs in a unit box. `out[0]` is the stroke width (0 = filled), then a
 /// command stream: 0 M, 1 L, 2 C, 3 Z, 4 circle, 5 arcTo, 6 addArc, 7 roundRect.
 fn icon(id: i32, o: &mut W) {
     let deg = |a: f32| a * PI / 180.0;
     let stroke = match id {
-        1 | 3 | 9 | 11 | 12 | 13 | 15 | 17 | 20 => 0.072,
+        1 | 3 | 9 | 11 | 12 | 13 | 15 | 17 | 20 | 28 => 0.072,
+        27 => 0.095,
         2 => 0.1,
         23 => 0.115,
         _ => 0.0,
@@ -1661,6 +1675,21 @@ fn icon(id: i32, o: &mut W) {
             o.l(0.555, 0.29);
             o.z();
             o.circle(0.47, 0.72, 0.145, false);
+        }
+        27 => {
+            // power
+            o.arc(0.5, 0.54, 0.36, -56.0, 292.0, true);
+            o.line(0.5, 0.10, 0.5, 0.50);
+        }
+        28 => {
+            // screen mirroring: one screen in front of another
+            o.rrect(0.30, 0.40, 0.94, 0.85, 0.09, false);
+            o.m(0.16, 0.62);
+            o.c(0.10, 0.62, 0.06, 0.58, 0.06, 0.52);
+            o.l(0.06, 0.26);
+            o.c(0.06, 0.20, 0.10, 0.16, 0.16, 0.16);
+            o.l(0.60, 0.16);
+            o.c(0.66, 0.16, 0.70, 0.20, 0.70, 0.26);
         }
         _ => {
             // 26: cellular bars
@@ -2227,11 +2256,22 @@ mod tests {
         for (w, h, sb) in [(540.0, 1200.0, 58.0), (1200.0, 540.0, 34.0), (720.0, 1600.0, 58.0)] {
             let mut e = ENGINE0;
             e.init(w, h, 1.40625, sb);
-            for i in 0..19 {
+            for i in 0..CLEAR {
                 let el = &e.els[i];
                 assert!(el.w > 8.0 && el.h > 8.0, "el {i} degenerate");
                 assert!(el.x >= 0.0 && el.x + el.w <= w + 0.5, "el {i} x out {w}x{h}");
-                assert!(el.y >= sb && el.y + el.h <= h + 0.5, "el {i} y out {w}x{h}: {} {}", el.y, el.h);
+                // only the two corner buttons are up beside the camera
+                let top = if i == SETT || i == POWER { 0.0 } else { sb };
+                assert!(el.y >= top && el.y + el.h <= h + 0.5, "el {i} y out {w}x{h}: {} {}", el.y, el.h);
+                let grid = e.els[POD].y / h;
+                assert!(h < w || (0.11..0.14).contains(&grid), "neither stuck to the top nor adrift: {grid}");
+                for j in 0..i {
+                    let o = &e.els[j];
+                    let inside = j == POD && i <= BT || j == MEDIA && i <= NEXT;
+                    let apart = el.x >= o.x + o.w - 0.5 || o.x >= el.x + el.w - 0.5
+                        || el.y >= o.y + o.h - 0.5 || o.y >= el.y + el.h - 0.5;
+                    assert!(inside || apart, "{i} lies on {j} at {w}x{h}");
+                }
             }
         }
     }

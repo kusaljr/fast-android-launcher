@@ -3,6 +3,7 @@ package com.f22.iosshell;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RenderNode;
 import android.graphics.Rect;
 import android.view.Choreographer;
 import android.view.HapticFeedbackConstants;
@@ -139,6 +140,7 @@ final class ListV extends View implements Choreographer.FrameCallback {
 
     /** The rows changed: re-measure, keep the scroll position where possible. */
     void reload() {
+        forget();
         n = rows.count();
         if (off.length < n + 1) off = new int[n + 16];
         if (stick.length < n) stick = new int[n + 16];
@@ -265,6 +267,11 @@ final class ListV extends View implements Choreographer.FrameCallback {
             float sx = i == swRow ? sw[0] : 0;
             c.save();
             c.translate(l, y);
+            if (still && i != pressed && c.isHardwareAccelerated() && rw >= 1 && rh >= 1) {
+                kept(c, i, rw, rh, card, head, tail);
+                c.restore();
+                continue;
+            }
             if (card) {
                 Ui.fill.setColor(i == pressed ? T.press : T.card);
                 c.drawPath(Ui.group(0, 0, rw, rh, 20 * d, head, tail), Ui.fill);
@@ -313,6 +320,50 @@ final class ListV extends View implements Choreographer.FrameCallback {
                 c.drawText(index, scrubAt, scrubAt + 1, cx, cy + 11 * d, Ui.tp);
             }
         }
+    }
+
+    /**
+     * Set for a list whose rows only change with reload(): each row on screen is then one texture, and
+     * scrolling moves pictures instead of laying out every line of text again in every frame.
+     */
+    boolean still;
+    private static final int KEEP = 24;
+    private RenderNode[] kept;
+    private int[] keptRow;
+
+    private void kept(Canvas c, int i, float w, float h, boolean card, boolean head, boolean tail) {
+        if (kept == null) {
+            kept = new RenderNode[KEEP];
+            keptRow = new int[KEEP];
+            forget();
+        }
+        int k = i % KEEP;
+        if (kept[k] == null) {
+            kept[k] = new RenderNode("row");
+            kept[k].setUseCompositingLayer(true, null);
+        }
+        RenderNode r = kept[k];
+        if (keptRow[k] != i || !r.hasDisplayList() || r.getWidth() != (int) w || r.getHeight() != (int) h) {
+            r.setPosition(0, 0, (int) w, (int) h);
+            Canvas rc = r.beginRecording();
+            if (card) {
+                Ui.fill.setColor(T.card);
+                rc.drawPath(Ui.group(0, 0, w, h, 20 * U.d, head, tail), Ui.fill);
+            }
+            rows.draw(rc, i, w, h);
+            float si = rows.sep(i);
+            if (si >= 0 && !tail && i < n - 1) {
+                Ui.fill.setColor(T.sep);
+                rc.drawRect(si, h - Math.max(1, U.d / 2), w, h, Ui.fill);
+            }
+            r.endRecording();
+            keptRow[k] = i;
+        }
+        c.drawRenderNode(r);
+    }
+
+    private void forget() {
+        if (keptRow != null) java.util.Arrays.fill(keptRow, -1);
     }
 
     private float railStep() {

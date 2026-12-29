@@ -1,6 +1,6 @@
 # iOS Shell
 
-A lightweight, single-process iOS-inspired Android shell built with pure Android SDK Java and a `no_std` Rust core (`libiosshell.so`) — **no Gradle, no AndroidX, under 1 MB** (~557 KB APK).
+A lightweight, single-process iOS-inspired Android shell built with pure Android SDK Java and a `no_std` Rust core (`libiosshell.so`) — **no Gradle, no AndroidX, under 1 MB** (~638 KB APK).
 
 Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5.1, `720×1600`, 90 Hz) without requiring root.
 
@@ -8,15 +8,25 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 
 ### Home, Lock Screen & Control Center
 
-| Home Screen | Lock Screen (Depth Effect) | Control Center |
+| Home Screen | Lock Screen (Depth Effect, Now Playing) | Control Center |
 | :---: | :---: | :---: |
-| <img src="preview_home.png" width="240" alt="Home Screen with dynamic Clock and Digital Patro icons" /> | <img src="preview_lock.png" width="240" alt="iOS 26 Adaptive Liquid Glass Lock Screen" /> | <img src="preview_cc.png" width="240" alt="Liquid Glass Control Center" /> |
+| <img src="preview_home.png" width="240" alt="Home Screen with the Nepali Calendar widget and dynamic Clock and Calendar icons" /> | <img src="preview_lock.png" width="240" alt="iOS 26 Adaptive Liquid Glass Lock Screen" /> | <img src="preview_cc.png" width="240" alt="Liquid Glass Control Center" /> |
 
-### Dynamic Island (Calls, Music & Timers)
+### Dynamic Island (Messages, Calls, Music & Timers)
 
-| Incoming Call | Music (Now Playing) | Music (Compact Pill) | Timer (Expanded) |
-| :---: | :---: | :---: | :---: |
-| <img src="screenshots/dynamic_island_call.png" width="190" alt="Dynamic Island incoming call" /> | <img src="screenshots/dynamic_island_music.png" width="190" alt="Dynamic Island Now Playing music card" /> | <img src="screenshots/dynamic_island_music_pill.png" width="190" alt="Dynamic Island compact music pill" /> | <img src="screenshots/dynamic_island_expanded.png" width="190" alt="Dynamic Island expanded live timer" /> |
+| Message | Message in Private Mode | Incoming Call |
+| :---: | :---: | :---: |
+| <img src="screenshots/dynamic_island_message.png" width="240" alt="Dynamic Island message card with sender, text and app badge" /> | <img src="screenshots/dynamic_island_private.png" width="240" alt="Dynamic Island message with the sender and text hidden" /> | <img src="screenshots/dynamic_island_call.png" width="240" alt="Dynamic Island incoming call" /> |
+
+| Music (Now Playing) | Music (Compact Pill) | Timer (Expanded) |
+| :---: | :---: | :---: |
+| <img src="screenshots/dynamic_island_music.png" width="240" alt="Dynamic Island music card with cover art and a wavy seek bar" /> | <img src="screenshots/dynamic_island_music_pill.png" width="240" alt="Dynamic Island compact music pill" /> | <img src="screenshots/dynamic_island_expanded.png" width="240" alt="Dynamic Island expanded live timer" /> |
+
+### Nepali Calendar
+
+| Month, Tithi & Day Details | Festivals | Year |
+| :---: | :---: | :---: |
+| <img src="screenshots/calendar_month.png" width="240" alt="Nepali month with tithi, moon phase, nakshatra and sun times" /> | <img src="screenshots/calendar_festivals.png" width="240" alt="Festivals and public holidays of the Nepali year" /> | <img src="screenshots/calendar_year.png" width="240" alt="Year overview with holidays in red" /> |
 
 ### Spotlight & Control Panel
 
@@ -33,10 +43,10 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 ## Features
 
 ### Home Screen & Launcher
-- **4×6 paged workspace** with critically-damped Rust springs, App Library, edit/jiggle mode, frosted-glass dock, and custom AppWidget + built-in widget hosting (Nepali Bikram Sambat Calendar, Analog Clock, Batteries).
+- **4×6 paged workspace** with critically-damped Rust springs, App Library, edit/jiggle mode, frosted-glass dock, and custom AppWidget + built-in widget hosting (Nepali Calendar with tithi, moon phase and sun times, Analog Clock, Batteries).
 - **Dynamic live icons:**
   - **Clock** renders live hour, minute, and ticking orange second hands directly over a GPU-cached dial.
-  - **Digital Patro** (`com.rudrakx.calendar`) dynamically renders today's Nepali Bikram Sambat weekday and date, refreshing automatically at midnight.
+  - **Calendar** renders today's Nepali Bikram Sambat weekday and date, refreshing automatically at midnight.
 - **Unlock reveal:** After an unlock the icons and widgets fall into place from in front of the screen, the middle first, as the dock rises from below. The motion is one Rust call per frame over pre-rendered GPU textures, held at the panel's 90 Hz.
 - **Apps close into their icons:** An app swiped away shrinks and becomes its icon, on the page or in the dock. For other apps Home answers One UI's gesture with the icon's place and its GPU buffer, draws one frame, and leaves the rest to the compositor. The bundled apps, for which One UI runs no gesture, are flown home by Rust from a picture taken while the finger is still moving.
 - **Spotlight search:** Pull down anywhere on the Home Screen for Rust fuzzy app search, suggestions, and tap-outside-to-dismiss behavior.
@@ -50,15 +60,16 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Private Mode** (iOS Shell settings): every notification in the Dynamic Island, Notification Center, and Lock Screen shows only its app, never the sender or the text, even while unlocked.
 
 ### Liquid Glass Shade & Dynamic Island
-- **Split shade:** Top-left pull-down for Notification Center, top-right pull-down for Control Center, frosted directly from the live screen buffer in Rust (`AHardwareBuffer`), with interactive connectivity, brightness, volume, Focus/DND, flashlight, media, and quick-launch controls.
+- **Split shade:** Top-left pull-down for Notification Center, top-right pull-down for Control Center, frosted directly from the live screen buffer in Rust (`AHardwareBuffer`), laid out like an iPhone's: Settings and Power in the corners, carrier and battery under it, then connectivity, now playing, rotation lock, screen mirroring, Focus, brightness, volume, flashlight, timer, calculator and camera.
 - **Dynamic Island:** Live pill and expanded cards for incoming messages and VoIP calls (Signal, WhatsApp, Messenger), phone calls, alarms, timers, stopwatch, and media playback. Its edge is a liquid surface simulated in Rust: it swells as the card pours open, follows the finger, and squeezes back into the pill.
 - **Glass edge and a living status bar:** The Island's outline catches the light, tinted by what is inside, and the light runs round it as it opens and closes. The clock and battery are pushed aside by its edge and come back out from behind it, drawn in the same frame as the card. A message's picture pops up and its lines rise into place; the card is as high as they need, and springs to its new size when another one comes.
 - **Custom iOS status bar** replacing stock icons when enabled via ADB/Shizuku.
 
-### Five Bundled Native Apps
+### Six Bundled Native Apps
 - **Phone (`PhoneActivity`):** Full default-dialer role holder with Favorites, Recents, Contacts, T9 keypad search in Rust, and iOS-style in-call screen.
 - **Clock (`ClockActivity`):** World Clock, repeating Alarms, Stopwatch, and Timers synced with the Dynamic Island.
 - **Notes (`NotesActivity`):** SQLite-backed notes, folders, pinning, Recently Deleted, checklist formatting, and Rust full-text search.
+- **Calendar (`CalendarActivity`):** An offline Nepali patro for 2080–2099 BS: a swiped month with tithi and Gregorian dates, moon phase, nakshatra, sunrise and sunset (Kathmandu) for any day, a year overview, and 53 festivals and public holidays. Rust computes all of it from the positions of the Sun and the Moon.
 - **Calculator (`CalcActivity`):** Basic + scientific modes with Rust expression evaluation and persistent calculation history.
 - **Camera (`CameraActivity`):** Zero-lag 3-thread Camera2 pipeline with a multi-threaded `no_std` Rust computational photography engine (`YUV_420_888`):
   - Instant viewfinder thumbnail (`~3–6 ms`) with background Rust processing and NV21 JPEG + EXIF saving.
@@ -73,6 +84,7 @@ ios-shell/
 │   ├── sys.rs              # Closed-form springs, rubber-band, allocator helpers
 │   ├── home.rs             # Fuzzy app search, squircle geometry, blur, categories
 │   ├── lock.rs             # Adaptive clock vectors, wallpaper depth mask, card layout, BS calendar
+│   ├── sky.rs              # Sun and Moon positions, tithi, nakshatra, sun times, Nepali festivals
 │   ├── shade.rs            # Liquid Glass shade physics, edge mesh, HardwareBuffer frost
 │   ├── calls.rs            # VoIP notification parsing & locked call screen motion
 │   ├── island.rs           # Dynamic Island layout & springs

@@ -183,7 +183,7 @@ final class Core {
 
     // ───────────────────────── Liquid Glass shade (shade.rs) ─────────────────────────
 
-    static final int N_EL = 20, MAXN = 24, MAXS = 64;
+    static final int N_EL = 22, MAXN = 24, MAXS = 64;
     static final int HDR = 32, EL = 8, CARD_BASE = HDR + N_EL * EL, CARD = 7;
     /** Focus card block: on, x, y, w, h, radius, recede, hot row, hot glow, full w, full h, header h,
      *  row h, full x, full y, opening. */
@@ -192,7 +192,7 @@ final class Core {
 
     static final int POD = 0, AIR = 1, CELL = 2, WIFI = 3, BT = 4, MEDIA = 5, PREV = 6, PLAY = 7,
             NEXT = 8, BRIGHT = 9, VOL = 10, FLASH = 11, ROT = 12, DND = 13, BATT = 14, CAM = 15,
-            CALC = 16, CLOCK = 17, SETT = 18, CLEAR = 19;
+            CALC = 16, CLOCK = 17, SETT = 18, MIRROR = 19, POWER = 20, CLEAR = 21;
 
     static final int EV_OPEN = 1, EV_TAP = 2, EV_TAP_CARD = 3, EV_SLIDER = 4, EV_SLIDER_END = 5,
             EV_PRESS = 6, EV_FOCUS = 7, EV_FOCUS_HOT = 8;
@@ -294,6 +294,19 @@ final class Core {
 
     /** Bikram Sambat date: out = {year, month 0..11, day, month length}; 0 when outside the table. */
     static native int nativeBs(long epochDay, int[] out);
+
+    // ───────────────────────── Nepali patro (sky.rs) ─────────────────────────
+
+    /** out = {tithi 0..29, nakshatra 0..26, sunrise, sunset in minutes} for Kathmandu. */
+    static native void nativePatro(long epochDay, int[] out);
+
+    static final int PATRO_MONTH = 75;
+
+    /**
+     * out = {first day since 1970, days, number of events, the tithi of each of 32 days, then
+     * day << 8 | event for each event}. False outside the table.
+     */
+    static native boolean nativePatroMonth(int year, int month, int[] out);
 
     static String formatDateNow() {
         Calendar cal = Calendar.getInstance();

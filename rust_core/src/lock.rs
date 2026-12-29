@@ -807,6 +807,18 @@ pub(crate) fn bs_of(epoch_day: i64) -> Option<(i32, usize, i32, i32)> {
     None
 }
 
+/// The first day of a month (0..=11), counted from 1970-01-01.
+pub(crate) fn month_start(year: i32, month: i32) -> Option<i64> {
+    if !(0..12).contains(&month) || !(BS_FIRST_YEAR..BS_FIRST_YEAR + BS_YEARS.len() as i32).contains(&year) {
+        return None;
+    }
+    let mut day = BS_ANCHOR;
+    for k in 0..(year - BS_FIRST_YEAR) * 12 + month {
+        day += 29 + ((BS_YEARS[(k / 12) as usize] >> (2 * (k % 12))) & 3) as i64;
+    }
+    Some(day)
+}
+
 /// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
 pub(crate) fn days_from_civil(y: i32, m: i32, d: i32) -> i64 {
     let y = y - if m <= 2 { 1 } else { 0 };

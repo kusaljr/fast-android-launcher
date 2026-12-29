@@ -24,24 +24,24 @@ final class Glass {
     static final Typeface MED = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
 
-    static final int N_ICONS = 27;
+    static final int N_ICONS = 29;
     static final int I_AIR = 0, I_CELL = 1, I_WIFI = 2, I_BT = 3, I_PLAY = 4, I_PAUSE = 5, I_NEXT = 6,
             I_PREV = 7, I_SUN = 8, I_RAYS = 9, I_SPK = 10, I_WAVE = 11, I_FLASH = 14, I_ROT = 15,
             I_MOON = 16, I_BATT = 17, I_CAM = 18, I_CALC = 19, I_TIMER = 20, I_GEAR = 21, I_BOLT = 22,
-            I_X = 23, I_BELL = 24, I_NOTE = 25, I_BARS = 26;
+            I_X = 23, I_BELL = 24, I_NOTE = 25, I_BARS = 26,
+            I_POWER = 27, I_MIRROR = 28;
 
     static final class Shape {
         int kw, kh, kr;
         float w, h, rad;
         Path path; // null => capsule / circle, drawn as a round rect
-        Shader body, rim, hi;
+        Shader body, rim;
     }
 
     final float d;
     final Paint pBody = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint pRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-    final Paint pHi = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint pIcon = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint pSheen = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint pBmp = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -59,12 +59,10 @@ final class Glass {
 
     Glass(float density) {
         d = density;
-        rimW = 1.2f * d;
+        rimW = d;
         pFill.setStyle(Paint.Style.FILL);
         pRim.setStyle(Paint.Style.STROKE);
         pRim.setStrokeWidth(rimW);
-        pHi.setStyle(Paint.Style.STROKE);
-        pHi.setStrokeWidth(1.0f * d);
         pIcon.setStrokeCap(Paint.Cap.ROUND);
         pIcon.setStrokeJoin(Paint.Join.ROUND);
         pSheen.setStrokeWidth(1.7f * d);
@@ -135,8 +133,6 @@ final class Glass {
         s.rim = new LinearGradient(-hw, -hh, hw, hh,
                 new int[] {0x85FFFFFF, 0x18FFFFFF, 0x18FFFFFF, 0x85FFFFFF}, new float[] {0f, 0.36f, 0.64f, 1f},
                 Shader.TileMode.CLAMP);
-        s.hi = new LinearGradient(0, -hh, 0, -hh + Math.min(h * 0.5f, 44 * d), 0x3AFFFFFF, 0x00FFFFFF,
-                Shader.TileMode.CLAMP);
         if (nShapes < shapes.length) {
             shapes[nShapes++] = s;
         } else {
@@ -189,9 +185,6 @@ final class Glass {
         pRim.setShader(s.rim);
         pRim.setAlpha((int) (255 * a));
         draw(c, s, pRim, rimW * 0.5f);
-        pHi.setShader(s.hi);
-        pHi.setAlpha((int) (255 * a));
-        draw(c, s, pHi, 2.3f * d);
     }
 
     /** Full glass element at the current origin: body, optional chromatic glow, specular rim. */
@@ -241,7 +234,7 @@ final class Glass {
 
     // Unit gradients for glass whose size changes every frame (the focus card): stretched with a
     // local matrix instead of being rebuilt, so growing the card allocates nothing.
-    private Shader uBody, uRim, uHi;
+    private Shader uBody, uRim;
 
     /** Thick glass slab with its top-left corner at the origin: dark core, body, no rim yet. */
     void slab(Canvas c, float w, float h, float r) {
@@ -252,7 +245,6 @@ final class Glass {
             uRim = new LinearGradient(0, 0, 1, 1,
                     new int[] {0x95FFFFFF, 0x1CFFFFFF, 0x1CFFFFFF, 0x95FFFFFF}, new float[] {0f, 0.36f, 0.64f, 1f},
                     Shader.TileMode.CLAMP);
-            uHi = new LinearGradient(0, 0, 0, 1, 0x3AFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
         }
         m.setScale(1, h);
         uBody.setLocalMatrix(m);
@@ -261,7 +253,7 @@ final class Glass {
         c.drawRoundRect(0, 0, w, h, r, r, pBody);
     }
 
-    /** The slab's specular rim and top highlight, drawn after its contents. */
+    /** The slab's specular rim, drawn after its contents. */
     void slabRim(Canvas c, float w, float h, float r) {
         float i = rimW * 0.5f;
         m.setScale(w, h);
@@ -269,12 +261,6 @@ final class Glass {
         pRim.setShader(uRim);
         pRim.setAlpha(255);
         c.drawRoundRect(i, i, w - i, h - i, Math.max(0, r - i), Math.max(0, r - i), pRim);
-        i = 2.3f * d;
-        m.setScale(1, Math.min(h * 0.5f, 44 * d));
-        uHi.setLocalMatrix(m);
-        pHi.setShader(uHi);
-        pHi.setAlpha(255);
-        c.drawRoundRect(i, i, w - i, h - i, Math.max(0, r - i), Math.max(0, r - i), pHi);
     }
 
     /** Menu marks: a tick (kind 0) or a disclosure chevron (kind 1), centred on cx,cy. */
