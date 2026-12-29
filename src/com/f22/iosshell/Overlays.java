@@ -3,6 +3,7 @@ package com.f22.iosshell;
 import android.appwidget.AppWidgetProviderInfo;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -21,6 +22,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
@@ -46,6 +48,8 @@ abstract class Overlay extends FrameLayout {
      */
     float homeFade = 1.8f, dim = 0.4f;
     boolean closing;
+    /** The entrance spring; below 1, damp lets it overshoot (see p). */
+    float stiff = 340, damp = 1;
 
     private final U.Spring sp = new U.Spring() {
         @Override
@@ -65,8 +69,8 @@ abstract class Overlay extends FrameLayout {
 
     void show() {
         a.host.addView(this, new LayoutParams(-1, -1));
-        sp.k = 340;
-        sp.z = 1;
+        sp.k = stiff;
+        sp.z = damp;
         sp.snap(0);
         onP(0);
         // Spend this frame on set-up (building these views, flattening the home layer);
@@ -82,6 +86,7 @@ abstract class Overlay extends FrameLayout {
         closing = true;
         onClosing();
         sp.k = 560;
+        sp.z = 1;
         sp.to(0);
     }
 
@@ -94,6 +99,7 @@ abstract class Overlay extends FrameLayout {
 
     private void remove() {
         p = 0;
+        onGone();
         a.host.removeView(this);
         a.overlayProgress();
     }
@@ -103,6 +109,8 @@ abstract class Overlay extends FrameLayout {
     }
 
     void onClosing() {}
+
+    void onGone() {}
 
     abstract void onP(float p);
 
@@ -242,7 +250,9 @@ final class AppGrid extends View {
     private final Overlay owner;
     private List<App> apps = Collections.emptyList();
     private final RectF rc = new RectF();
-    private final float side = U.dp(14), rowH = U.icon + U.dp(36), padTop = U.dp(20);
+    /** No card of its own: the owner draws one. */
+    boolean bare;
+    final float side = U.dp(14), rowH = U.icon + U.dp(36), padTop = U.dp(20);
     private final int slop;
     private float sx, sy;
     private boolean moved, longFired;
@@ -277,6 +287,10 @@ final class AppGrid extends View {
         invalidate();
     }
 
+    int height() {
+        return Math.round(padTop + (n() + 3) / 4 * rowH + U.dp(2));
+    }
+
     private int n() {
         return Math.min(apps.size(), max);
     }
@@ -295,18 +309,19 @@ final class AppGrid extends View {
 
     @Override
     protected void onMeasure(int wSpec, int hSpec) {
-        int rows = (n() + 3) / 4;
-        setMeasuredDimension(MeasureSpec.getSize(wSpec), Math.round(padTop + rows * rowH + U.dp(2)));
+        setMeasuredDimension(MeasureSpec.getSize(wSpec), height());
     }
 
     @Override
     protected void onDraw(Canvas c) {
-        rc.set(side, 0, getWidth() - side, getHeight());
-        U.fill.setColor(0x33FFFFFF);
-        c.drawRoundRect(rc, U.dp(30), U.dp(30), U.fill);
-        U.stroke.setColor(0x24FFFFFF);
-        U.stroke.setStrokeWidth(Math.max(1f, U.d * 0.7f));
-        c.drawRoundRect(rc, U.dp(30), U.dp(30), U.stroke);
+        if (!bare) {
+            rc.set(side, 0, getWidth() - side, getHeight());
+            U.fill.setColor(0x33FFFFFF);
+            c.drawRoundRect(rc, U.dp(30), U.dp(30), U.fill);
+            U.stroke.setColor(0x24FFFFFF);
+            U.stroke.setStrokeWidth(Math.max(1f, U.d * 0.7f));
+            c.drawRoundRect(rc, U.dp(30), U.dp(30), U.stroke);
+        }
         for (int i = 0; i < n(); i++) {
             a.drawApp(c, apps.get(i), left(i), top(i), U.icon, 1, 0, true, false, false);
         }
@@ -784,39 +799,115 @@ final class Spotlight extends Overlay {
     }
 }
 
-/** An App Library category opened up: title and a scrolling grid on frosted glass. */
+/**
+ * An App Library category opened up. Its card lifts off the wall and grows into a panel in the
+ * middle of the screen while its icons fly out to their places in the grid; closing puts it all
+ * back. Every frame of that is home.rs's folder(); at rest the icons are a plain scrolling grid.
+ */
 final class FolderOverlay extends Overlay {
-    private final String name;
+    private final LibraryView.Cat cat;
     private final ScrollView sv;
+    private final AppGrid grid;
+    private final float[] geo = new float[17], f;
+    private final int n;
 
-    FolderOverlay(HomeActivity a, String name, ArrayList<App> apps, float cx, float cy) {
+    FolderOverlay(HomeActivity a, LibraryView.Cat cat, float[] card) {
         super(a);
-        this.name = name;
+        this.cat = cat;
         dim = 0.28f;
+        stiff = 300;
+        damp = 0.8f;
+        n = Math.min(cat.apps.size(), Core.FOLDER_MAX);
+        f = new float[Core.FOLDER_HEAD + 3 * n];
+        grid = new AppGrid(a, this);
+        grid.bare = true;
+        grid.set(cat.apps, Integer.MAX_VALUE);
+        int w = a.host.getWidth(), h = a.host.getHeight(), side = Math.round(grid.side);
+        // Centred, but the title above it must stay clear of the status bar.
+        int top = a.topInset + Math.round(U.dp(84)), room = h - top - a.botInset - Math.round(U.dp(36));
+        int tall = Math.min(grid.height(), room), y = Math.max(top, (h - tall) / 2);
+        System.arraycopy(card, 0, geo, 0, 7);
+        geo[7] = side;
+        geo[8] = y;
+        geo[9] = w - side;
+        geo[10] = y + tall;
+        geo[11] = U.dp(30);
+        geo[12] = (w - 2 * grid.side) / 4f;
+        geo[13] = U.icon;
+        geo[14] = grid.padTop;
+        geo[15] = grid.rowH;
+
         sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
-        AppGrid g = new AppGrid(a, this);
-        g.set(apps, Integer.MAX_VALUE);
-        sv.addView(g, new ScrollView.LayoutParams(-1, -2));
-        LayoutParams lp = new LayoutParams(-1, -2, Gravity.TOP);
-        lp.topMargin = a.topInset + U.dp(104);
-        lp.bottomMargin = a.botInset + U.dp(36);
+        sv.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(side, 0, v.getWidth() - side, v.getHeight(), U.dp(30));
+            }
+        });
+        sv.setClipToOutline(true);
+        sv.addView(grid, new ScrollView.LayoutParams(-1, -2));
+        LayoutParams lp = new LayoutParams(-1, tall, Gravity.TOP);
+        lp.topMargin = y;
         addView(sv, lp);
     }
 
     @Override
-    void onP(float p) {
-        setAlpha(p);
-        setTranslationY(Math.round((1 - p) * U.dp(26)));
+    void show() {
+        super.show();
+        a.ws.lib.lift(cat);
+    }
+
+    @Override
+    void onGone() {
+        a.ws.lib.lift(null);
+    }
+
+    private boolean resting() {
+        return p == 1 && !closing;
+    }
+
+    @Override
+    void onP(float clamped) {
+        // Transparent rather than gone: a quick finger may tap an app before everything has settled.
+        sv.setAlpha(resting() ? 1 : 0);
+        invalidate();
     }
 
     @Override
     protected void onDraw(Canvas c) {
-        U.text.setTypeface(U.bold);
-        U.text.setTextSize(U.dp(32));
-        U.text.setColor(0xFFFFFFFF);
-        U.text.setTextAlign(Paint.Align.LEFT);
-        c.drawText(name, U.dp(28), a.topInset + U.dp(78), U.text);
+        geo[16] = sv.getScrollY();
+        int m = Core.nativeFolder(p, n, geo, f);
+        U.r.set(f[0], f[1], f[2], f[3]);
+        U.fill.setColor(0x3DFFFFFF);
+        c.drawRoundRect(U.r, f[4], f[4], U.fill);
+        U.stroke.setColor(0x26FFFFFF);
+        U.stroke.setStrokeWidth(Math.max(1f, U.d * 0.7f));
+        c.drawRoundRect(U.r, f[4], f[4], U.stroke);
+        if (f[5] > 0.01f) {
+            U.text.setTypeface(U.bold);
+            U.text.setTextSize(U.dp(30));
+            U.text.setColor(U.alpha(0xFFFFFFFF, f[5]));
+            U.text.setTextAlign(Paint.Align.CENTER);
+            c.drawText(cat.name, getWidth() / 2f, f[1] - U.dp(20) + f[6] * U.dp(18), U.text);
+        }
+        if (resting()) return;
+        c.save();
+        if (grid.height() > geo[10] - geo[8] + 1) c.clipRect(0, f[1], getWidth(), f[3]); // more than fits
+        int ink = U.label.getColor();
+        for (int i = m - 1; i >= 0; i--) { // the first ones, which come out of the card, on top
+            int k = Core.FOLDER_HEAD + 3 * i;
+            float x = f[k], y = f[k + 1], s = f[k + 2];
+            if (s < 1 || y > getHeight() || y + s < 0) continue;
+            App app = cat.apps.get(i);
+            a.drawApp(c, app, x, y, s, 1, 0, false, false, false);
+            if (f[7] > 0.01f) {
+                U.label.setColor(U.alpha(ink, f[7]));
+                a.drawLabel(c, app, x + s / 2, y + s + U.dp(17.5f));
+            }
+        }
+        U.label.setColor(ink);
+        c.restore();
     }
 }
 

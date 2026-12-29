@@ -21,6 +21,8 @@ final class LibraryView extends ScrollView {
     final HomeActivity a;
     final ArrayList<Cat> cats = new ArrayList<>();
     private final Grid grid;
+    /** This category is open: its card has left the wall. */
+    private Cat out;
 
     LibraryView(HomeActivity a) {
         super(a);
@@ -34,6 +36,12 @@ final class LibraryView extends ScrollView {
 
     void changed() {
         grid.requestLayout();
+        grid.invalidate();
+    }
+
+    void lift(Cat cat) {
+        if (out == cat) return;
+        out = cat;
         grid.invalidate();
     }
 
@@ -99,25 +107,7 @@ final class LibraryView extends ScrollView {
             for (int i = 0; i < cats.size(); i++) {
                 Cat cat = cats.get(i);
                 float l = side + (i % 2) * (card + gap), t = top + (i / 2) * pitch;
-                rc.set(l, t, l + card, t + card);
-                U.fill.setColor(0x3DFFFFFF);
-                c.drawRoundRect(rc, U.dp(30), U.dp(30), U.fill);
-                U.stroke.setColor(0x26FFFFFF);
-                U.stroke.setStrokeWidth(Math.max(1f, U.d * 0.7f));
-                c.drawRoundRect(rc, U.dp(30), U.dp(30), U.stroke);
-                int n = cat.apps.size();
-                for (int s = 0; s < 4; s++) {
-                    float il = l + inner + (s % 2) * (big + U.dp(13)), it = t + inner + (s / 2) * (big + U.dp(13));
-                    if (s == 3 && n > 4) {
-                        float mini = (big - U.dp(5)) / 2f;
-                        for (int k = 0; k < 4 && 3 + k < n; k++) {
-                            a.drawApp(c, cat.apps.get(3 + k), il + (k % 2) * (mini + U.dp(5)),
-                                    it + (k / 2) * (mini + U.dp(5)), mini, 1, 0, false, false, false);
-                        }
-                    } else if (s < n) {
-                        a.drawApp(c, cat.apps.get(s), il, it, big, 1, 0, false, false, false);
-                    }
-                }
+                if (cat != out) card(c, cat, l, t);
                 U.text.setTypeface(U.regular);
                 U.text.setTextSize(U.dp(13));
                 U.text.setColor(0xFFFFFFFF);
@@ -125,6 +115,28 @@ final class LibraryView extends ScrollView {
                 U.text.setShadowLayer(2 * U.d, 0, U.d * 0.6f, 0x40000000);
                 c.drawText(cat.name, l + card / 2, t + card + U.dp(20), U.text);
                 U.text.clearShadowLayer();
+            }
+        }
+
+        private void card(Canvas c, Cat cat, float l, float t) {
+            rc.set(l, t, l + card, t + card);
+            U.fill.setColor(0x3DFFFFFF);
+            c.drawRoundRect(rc, U.dp(30), U.dp(30), U.fill);
+            U.stroke.setColor(0x26FFFFFF);
+            U.stroke.setStrokeWidth(Math.max(1f, U.d * 0.7f));
+            c.drawRoundRect(rc, U.dp(30), U.dp(30), U.stroke);
+            int n = cat.apps.size();
+            for (int s = 0; s < 4; s++) {
+                float il = l + inner + (s % 2) * (big + U.dp(13)), it = t + inner + (s / 2) * (big + U.dp(13));
+                if (s == 3 && n > 4) {
+                    float mini = (big - U.dp(5)) / 2f;
+                    for (int k = 0; k < 4 && 3 + k < n; k++) {
+                        a.drawApp(c, cat.apps.get(3 + k), il + (k % 2) * (mini + U.dp(5)),
+                                it + (k / 2) * (mini + U.dp(5)), mini, 1, 0, false, false, false);
+                    }
+                } else if (s < n) {
+                    a.drawApp(c, cat.apps.get(s), il, it, big, 1, 0, false, false, false);
+                }
             }
         }
 
@@ -194,7 +206,7 @@ final class LibraryView extends ScrollView {
                 float l = side + (ci[0] % 2) * (card + gap), t = top + (ci[0] / 2) * pitch;
                 int[] o = new int[2];
                 getLocationInWindow(o);
-                a.openFolder(cat.name, cat.apps, o[0] + l + card / 2, o[1] + t + card / 2);
+                a.openFolder(cat, new float[]{o[0] + l, o[1] + t, card, U.dp(30), inner, U.dp(13), U.dp(5)});
             }
         }
     }

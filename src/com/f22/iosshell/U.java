@@ -106,7 +106,8 @@ final class U {
         if (blurShader != null) {
             v.getLocationInWindow(loc);
             m.setScale((float) sw / blur.getWidth(), (float) sh / blur.getHeight());
-            m.postTranslate(-loc[0], -loc[1]);
+            // Where the view rests: dock and search pill are drawn once and then slid into place.
+            m.postTranslate(-loc[0], v.getTranslationY() - loc[1]);
             blurShader.setLocalMatrix(m);
             glass.setShader(blurShader);
             c.drawRoundRect(rc, rad, rad, glass);

@@ -53,7 +53,7 @@ final class Builtin extends View {
                 == Configuration.UI_MODE_NIGHT_YES;
         int level = kind == BATTERY ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) : 0;
         draw(c, kind, getWidth(), getHeight(), night, level, bm.isCharging());
-        if (kind == CLOCK) postInvalidateDelayed(1000 - System.currentTimeMillis() % 1000);
+        if (kind == CLOCK) postInvalidateDelayed(HomeActivity.nextSecond());
         else postInvalidateDelayed(60000 - System.currentTimeMillis() % 60000);
     }
 

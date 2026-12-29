@@ -15,5 +15,7 @@ mod camera;
 mod home;
 mod island;
 mod lock;
+mod land;
+mod reveal;
 mod shade;
 mod sys;

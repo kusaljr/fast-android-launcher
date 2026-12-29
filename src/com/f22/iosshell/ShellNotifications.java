@@ -38,30 +38,53 @@ public final class ShellNotifications extends NotificationListenerService {
         int id, bucket, lines, vis;
         long when;
         boolean clearable, autoCancel, laid;
-        /** Locked, only the app's name may be shown. msg: someone wrote it. laidHidden: what t1/l1/l2 hold. */
+        /** Personal: a locked phone may only name the app. msg: someone wrote it. laidHidden: what t1/l1/l2 hold. */
         boolean hide, msg, call, laidHidden;
         float h;
         PendingIntent pi;
         Bitmap icon;
 
-        /** What a locked phone may show; title and text themselves always stay the real ones. */
+        /** Only the app may be named: always in Private Mode, otherwise on a locked phone if it is personal. */
+        boolean hidden(boolean locked) {
+            return priv || locked && (hide || call);
+        }
+
+        /** What may be shown; title and text themselves always stay the real ones. */
         String title(boolean locked) {
-            return locked && (hide || call) ? app : title;
+            return hidden(locked) ? app : title;
         }
 
         String text(boolean locked) {
-            return locked && (hide || call) ? call ? "Call in progress" : LockPrivacy.placeholder(msg) : text;
+            return hidden(locked) ? call ? "Call in progress" : LockPrivacy.placeholder(msg) : text;
         }
     }
 
     static ShellNotifications inst;
     static final ArrayList<N> all = new ArrayList<>();
     static Runnable onChange;
+    /** Private Mode (Settings): no notification says who it is from or what it says, unlocked or not. */
+    static boolean priv;
 
     private static final HashMap<String, String> labels = new HashMap<>();
     private static final int[] bucket = new int[Core.MAXS], pkgHash = new int[Core.MAXS], order = new int[Core.MAXS];
     private static final long[] when = new long[Core.MAXS];
     private final Ranking ranking = new Ranking();
+
+    static boolean isPrivate(Context c) {
+        return c.getSharedPreferences(ShellService.PREFS, MODE_PRIVATE).getBoolean("private", false);
+    }
+
+    static void setPrivate(Context c, boolean on) {
+        c.getSharedPreferences(ShellService.PREFS, MODE_PRIVATE).edit().putBoolean("private", on).apply();
+        priv = on;
+        changed();
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        priv = isPrivate(this);
+    }
 
     @Override
     public void onListenerConnected() {
@@ -70,7 +93,7 @@ public final class ShellNotifications extends NotificationListenerService {
         AppCalls.clear();
         try {
             StatusBarNotification[] a = getActiveNotifications();
-            if (a != null) for (StatusBarNotification s : a) upsert(s);
+            if (a != null) for (StatusBarNotification s : a) upsert(s, false);
         } catch (Throwable ignored) {
         }
         changed();
@@ -92,7 +115,7 @@ public final class ShellNotifications extends NotificationListenerService {
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        upsert(sbn);
+        upsert(sbn, true);
         changed();
     }
 
@@ -125,19 +148,24 @@ public final class ShellNotifications extends NotificationListenerService {
         return s.length() > 320 ? s.substring(0, 320) : s;
     }
 
-    private void upsert(StatusBarNotification sbn) {
+    /** fresh: it was posted just now, rather than found when we connected. */
+    private void upsert(StatusBarNotification sbn, boolean fresh) {
         String key = sbn.getKey();
         remove(key);
         Notification n = sbn.getNotification();
         if (n == null || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         // Our own call / alarm / timer notifications are shown by the Island and the apps
         // themselves; only the "call back" reminder belongs in Notification Centre.
-        if (getPackageName().equals(sbn.getPackageName()) && !"remind".equals(n.getChannelId()) && !TestCalls.APP_CHANNEL.equals(n.getChannelId())) return;
+        if (getPackageName().equals(sbn.getPackageName()) && !"remind".equals(n.getChannelId()) && !TestCalls.APP_CHANNEL.equals(n.getChannelId())
+                && !TestCalls.MSG_CHANNEL.equals(n.getChannelId())) return;
         // Ringing in Signal, WhatsApp...: the Island or the call screen has it, with its buttons.
         boolean call = AppCalls.posted(this, sbn, label(sbn.getPackageName()));
         if (call && AppCalls.ringing() != null && AppCalls.ringing().key.equals(key)) return;
         Bundle x = n.extras;
         if (x == null) return;
+        // A player's playback notification only repeats what Control Center and the Island already
+        // show with controls. Whatever else the same app posts (downloads, uploads) stays.
+        if (x.containsKey(Notification.EXTRA_MEDIA_SESSION)) return;
         String title = str(x.getCharSequence(Notification.EXTRA_TITLE));
         String text = str(x.getCharSequence(Notification.EXTRA_TEXT));
         if (text.isEmpty()) text = str(x.getCharSequence(Notification.EXTRA_BIG_TEXT));
@@ -146,12 +174,14 @@ public final class ShellNotifications extends NotificationListenerService {
         if (title.isEmpty() && text.isEmpty()) return;
 
         int importance = NotificationManager.IMPORTANCE_DEFAULT, vis = n.visibility;
+        boolean let = true;
         boolean msg = Notification.CATEGORY_MESSAGE.equals(n.category) || x.containsKey(Notification.EXTRA_MESSAGES);
         try {
             RankingMap map = getCurrentRanking();
             if (map != null && map.getRanking(key, ranking)) {
                 importance = ranking.getImportance();
                 msg |= ranking.isConversation();
+                let = ranking.matchesInterruptionFilter();
                 // The user's own per-channel choice can only make it stricter than what the app asked for.
                 int own = ranking.getLockscreenVisibilityOverride();
                 if (own >= Notification.VISIBILITY_SECRET) vis = Math.min(vis, own);
@@ -195,6 +225,7 @@ public final class ShellNotifications extends NotificationListenerService {
         }
         all.add(e);
         while (all.size() > Core.MAXS) all.remove(0);
+        Messages.posted(this, sbn, e, fresh && let && importance >= NotificationManager.IMPORTANCE_DEFAULT);
     }
 
     private String label(String pkg) {

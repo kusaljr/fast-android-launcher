@@ -44,6 +44,32 @@ final class Core {
     /** Indices into {@code labels}, best match first. */
     static native int[] nativeSearchApps(String[] labels, String[] pkgs, String query);
 
+    static final int FOLDER_HEAD = 8, FOLDER_MAX = 64;
+
+    /**
+     * One frame of an App Library category growing out of its card (p 0) into the panel in the middle
+     * of the screen (p 1). geo = card {left, top, side, radius}, {padding, gap, small gap}, panel {left,
+     * top, right, bottom, radius}, grid {column width, icon, top padding, row height, scroll}.
+     * out = {left, top, right, bottom, radius, titleAlpha, titleDrop, labelAlpha}, then {x, y, size}
+     * for each of the n icons. Returns how many of those there are.
+     */
+    static native int nativeFolder(float p, int n, float[] geo, float[] out);
+
+    /**
+     * The Home Screen arriving after an unlock, t seconds in. geo = {middle x, y, distance to the corners,
+     * how far down the dock starts}, then the middle {x, y} of each of n blocks; out = {dx, dy, scale,
+     * alpha} for each, then the dock's {dy, alpha}. False once everything is in its place.
+     */
+    static native boolean nativeReveal(float t, int n, float[] geo, float[] out);
+
+    /**
+     * One of our own apps shrinking from the full screen into its icon, t seconds in. geo = {screen width,
+     * height, its corner radius, middle x, y of the icon, its side, its corner radius, 1 if there is one};
+     * out = {left, top, right, bottom, corner radius, picture alpha, icon alpha, how far back Home still
+     * is}. False once it is down.
+     */
+    static native boolean nativeLand(float t, float[] geo, float[] out);
+
     /** Superellipse (n = 4.6) outline as x0,y0,x1,y1,... in a size x size box. */
     static native float[] nativeSquirclePoints(float size, int segments);
 
@@ -91,15 +117,49 @@ final class Core {
     // ───────────────────────── Dynamic Island (island.rs) ─────────────────────────
 
     /**
-     * Steps the morph spring state = {p, v} towards target (0 compact, 1 expanded) and writes
+     * Steps the morph springs state = {height p, v, width q, v} towards target (0 compact, 1 expanded) and writes
      * out = {left, top, right, bottom, radius, compactAlpha, expandedAlpha, expandedScale} for
      * geo = {cx, compactW, compactH, compactTop, expandedW, expandedH, expandedTop, expandedRadius}.
      * Returns 1 while moving.
      */
     static native int nativeIsland(float[] state, float target, float dt, float[] geo, float[] out);
 
+    /**
+     * The status bar's clock and its battery group either side of the Island, for {@link ShellService#ear}.
+     * Steps state = {out 0..1, velocity} towards shown. geo = {room left, right of the Island, where they
+     * stand without one, least}, each as {left, right} and measured from that side of the screen;
+     * out = {left x, right x, alpha, scale}. True while they move by themselves.
+     */
+    static native boolean nativeEars(float[] state, float shown, float dt, float[] geo, float[] out);
+
+    /** The open card becomes another one: carries nativeIsland's state over from one geo to the other, size unchanged. */
+    static native void nativeReshape(float[] state, float[] from, float[] to);
+
+    /** Sizes of nativeLiquid's state and out; SITES, LIQUID and OUTLINE in island.rs. */
+    static final int LIQUID_SITES = 64, LIQUID = LIQUID_SITES * 2 + 2, OUTLINE = 4 + LIQUID_SITES * 6;
+
+    /**
+     * One frame of the Island's liquid surface around frame (nativeIsland's out). touch = {x, y down,
+     * dx, dy dragged since, 1 while down}; lim is about how far the surface may stray, d the density.
+     * out = {reach outwards, inwards, start x, y, then per site two control points and an end}.
+     * Returns 1 until it is at rest and the outline is the plain rounded rectangle.
+     */
+    static native int nativeLiquid(float[] state, float[] frame, float[] touch, float lim, float d, float dt, float[] out);
+
     /** Equalizer / waveform bar heights (0..1) at time t; energy 1 playing, 0 flat. */
     static native void nativeBars(float t, float energy, float[] out);
+
+    /** Seconds after which nativeSquiggle's t may start over unnoticed; SQUIGGLE_LOOP in island.rs. */
+    static final int SQUIGGLE_LOOP = 100;
+
+    /**
+     * Wavy seek bar from x0 to the thumb at x1: y offsets every step pixels from x0, the last one
+     * at x1 itself. seed (0..1) gives each song its own wave. Returns how many.
+     */
+    static native int nativeSquiggle(float x0, float x1, float step, float len, float amp, float t, float seed, float[] out);
+
+    /** Colours of the music card from (up to 1024) pixels of the art: out = {accent, ink on it, shade}. */
+    static native void nativePalette(int[] argb, int[] out);
 
     // ───────────────────────── calls in other apps (calls.rs) ─────────────────────────
 
@@ -201,11 +261,8 @@ final class Core {
     /** out = {contentAlpha, contentScale, cardParallax, scrimFade, controlsAlpha}. */
     static native void nativeSwipeChoreography(float progress, float[] out);
 
-    /**
-     * The fingerprint glow t seconds in: out = {haloAlpha, haloReach, coreAlpha, spread, lipAlpha,
-     * lipLength, shake}. Returns 0 once it is over.
-     */
-    static native int nativeGlow(int rejected, float t, float[] out);
+    /** The padlock's offset (-1..1) t seconds after a finger was not recognised; 2 once it is over. */
+    static native float nativeShake(float t);
 
     /** See lock.rs for the array layouts. */
     static native float nativeLayoutCards(float[] in, int apps, float p, float scroll,

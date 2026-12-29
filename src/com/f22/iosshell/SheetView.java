@@ -12,7 +12,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
@@ -95,6 +97,8 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     private Bitmap frost;
     private float frostA;
     private boolean frostPending;
+    /** The side to open once the frost is there, or -1. */
+    private int opening = -1;
     private long frostDeadline, lastNs;
     private boolean posted;
     // The liquid edge of the glass curtain, as two triangle grids computed in Rust.
@@ -268,6 +272,11 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     // live system state (strings are rebuilt only when the underlying value changes)
     private String time = "", date = "", battPct = "", battSub = "";
     private String mediaTitle = "Not Playing", mediaSub = "";
+    /** Album art of the current track, held only while the sheet is up; null shows the note glyph. */
+    private BitmapShader cover;
+    private int coverPx, coverGen;
+    private final Paint pCover = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Matrix coverM = new Matrix();
     private boolean charging, playing, hasMedia, torch, dnd, rotLock, wifiOn, cellOn;
     private float battLevel = 1;
     private int lastB = -1, lastVol = -1, maxVol = 15;
@@ -342,6 +351,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         @Override
         public void onMetadataChanged(MediaMetadata m) {
             media();
+            loadCover();
             kick();
         }
 
@@ -403,6 +413,15 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         frostA = 0;
         frostPending = true;
         frostDeadline = SystemClock.uptimeMillis() + 110;
+    }
+
+    /**
+     * Opens by itself, with no finger to follow: only once the window is up and the frost has come,
+     * which takes most of a tenth of a second. Started any sooner, it would first be seen half open.
+     */
+    void openWhenReady(int side) {
+        opening = side;
+        frostDeadline = SystemClock.uptimeMillis() + 300;
     }
 
     void setFrost(Bitmap b) {
@@ -563,6 +582,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         started = false;
+        opening = -1;
         main.removeCallbacks(longPress);
         fId = -1;
         fTw = fTh = 0;
@@ -608,6 +628,14 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     public void doFrame(long ns) {
         posted = false;
         if (!isAttachedToWindow()) return;
+        if (opening >= 0) {
+            if (frostPending && SystemClock.uptimeMillis() < frostDeadline) {
+                kick();
+                return;
+            }
+            Core.nativeOpen(opening);
+            opening = -1;
+        }
         int fl = Core.nativeFrame(ns, o);
         if ((fl & Core.F_DISMISS) != 0) {
             int n = Core.nativePollDismiss(dq);
@@ -1006,10 +1034,15 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         if (fId < 0 || fTw <= 0) return;
         float tw = fTw, head = o[FB + 11], rh = o[FB + 12];
         float ic = 23 * d, icx = 17 * d + ic, icy = head / 2 + 1 * d;
-        g.pFill.setColor(fOn && fTint != 0 ? fTint : 0x34FFFFFF);
-        c.drawCircle(icx, icy, ic, g.pFill);
+        boolean art = fId == Core.MEDIA && cover(c, icx - ic, icy - ic, ic * 2, 9 * d);
+        if (!art) {
+            g.pFill.setColor(fOn && fTint != 0 ? fTint : 0x34FFFFFF);
+            c.drawCircle(icx, icy, ic, g.pFill);
+        }
         int icol = fOn ? fIconCol : Glass.WHITE;
-        if (fIcon == Glass.I_SUN) {
+        if (art) {
+            // the cover stands in for the glyph
+        } else if (fIcon == Glass.I_SUN) {
             g.icon(c, Glass.I_SUN, icx, icy, ic * 0.92f, icol, 1);
             g.icon(c, Glass.I_RAYS, icx, icy, ic * 1.12f, icol, 1);
         } else {
@@ -1226,6 +1259,8 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         now.setTime(System.currentTimeMillis());
         time = fTime.format(now);
         date = fDate.format(now);
+        Bs bs = Bs.of(java.time.LocalDate.now().toEpochDay());
+        if (bs != null) date += " \u00B7 " + Bs.num(bs.day) + " " + Bs.MONTHS[bs.month]; // as on the Lock Screen
     }
 
     private void battery(Intent i) {
@@ -1302,12 +1337,44 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             }
         }
         mc = c;
+        cover = null;
+        coverGen++;
         if (mc != null) {
             try {
                 mc.registerCallback(mediaCb, main);
             } catch (Throwable ignored) {
             }
+            loadCover();
         }
+    }
+
+    /** Fetches the album art off the main thread; the old one stays up until the new one is here. */
+    private void loadCover() {
+        final MediaController c = mc;
+        if (c == null) return;
+        final int gen = ++coverGen, px = Math.round(56 * d);
+        new Thread(() -> {
+            Bitmap b = Art.cover(c, px);
+            main.post(() -> {
+                if (gen != coverGen) return;
+                cover = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                coverPx = px;
+                content.invalidate();
+                if (fId == Core.MEDIA) refocus();
+                kick();
+            });
+        }, "sheet-cover").start();
+    }
+
+    /** The album art in a rounded square. False, drawing nothing, when there is none. */
+    private boolean cover(Canvas c, float l, float t, float size, float rad) {
+        if (cover == null) return false;
+        coverM.setScale(size / coverPx, size / coverPx);
+        coverM.postTranslate(l, t);
+        cover.setLocalMatrix(coverM);
+        pCover.setShader(cover);
+        c.drawRoundRect(l, t, l + size, t + size, rad, rad, pCover);
+        return true;
     }
 
     private void media() {
@@ -1359,10 +1426,12 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         float tw = info[11] - 62 * d - 14 * d;
         g.pText.setTypeface(Glass.MED);
         g.pText.setTextSize(15.5f * d);
-        n.t1 = fit(n.title(locked), tw);
+        // The card already names the app above the title: a hidden one is just "New Message" under it.
+        boolean hidden = n.hidden(locked);
+        n.t1 = fit(hidden ? n.text(locked) : n.title, tw);
         g.pText.setTypeface(Glass.REG);
         g.pText.setTextSize(14 * d);
-        String body = n.text(locked);
+        String body = hidden ? "" : n.text;
         n.l1 = n.l2 = null;
         n.lines = 0;
         if (!body.isEmpty()) {
@@ -1380,7 +1449,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         }
         n.h = (62 + 18 * n.lines) * d;
         n.laid = true;
-        n.laidHidden = locked;
+        n.laidHidden = hidden;
     }
 
     void rebuild(boolean animate) {
@@ -1391,7 +1460,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         boolean missing = false;
         for (int i = 0; i < nCards; i++) {
             N n = cards[i];
-            if (!n.laid || n.laidHidden != locked) layoutCard(n, locked);
+            if (!n.laid || n.laidHidden != n.hidden(locked)) layoutCard(n, locked);
             n.ago = ago(n.when);
             if (n.icon == null) {
                 n.icon = iconCache.get(n.pkg);
@@ -1585,9 +1654,11 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         g.shadow(c, card, 1);
         g.glass(c, card, 0, 0, 1);
         float l = -big / 2 + big * 0.09f, t = -big / 2 + big * 0.09f, as = big * 0.27f;
-        g.pFill.setColor(hasMedia ? 0x40FFFFFF : 0x24FFFFFF);
-        c.drawRoundRect(l, t, l + as, t + as, as * 0.28f, as * 0.28f, g.pFill);
-        g.icon(c, Glass.I_NOTE, l + as / 2, t + as / 2, as * 0.62f, Glass.WHITE, hasMedia ? 0.95f : 0.5f);
+        if (!cover(c, l, t, as, as * 0.2f)) {
+            g.pFill.setColor(hasMedia ? 0x40FFFFFF : 0x24FFFFFF);
+            c.drawRoundRect(l, t, l + as, t + as, as * 0.28f, as * 0.28f, g.pFill);
+            g.icon(c, Glass.I_NOTE, l + as / 2, t + as / 2, as * 0.62f, Glass.WHITE, hasMedia ? 0.95f : 0.5f);
+        }
         g.text(c, mediaTitle, l, t + as + 22 * ds, 15 * ds, Glass.MED, Glass.WHITE, hasMedia ? 1f : 0.6f, Paint.Align.LEFT);
         g.text(c, mediaSub, l, t + as + 39 * ds, 12.5f * ds, Glass.REG, Glass.WHITE, 0.6f, Paint.Align.LEFT);
         c.restore();

@@ -65,13 +65,9 @@ public final class LockController extends Application {
             if (sArmed && !sDelivered && isEnabled(c)) launch(c);
             ShellService.lockChanged();
         } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
-            // Our PIN prompt closes the Lock Screen itself, before this: whatever still finds it up
-            // is a finger on the sensor. The glow comes last, so it cannot hold up the unlock.
-            boolean finger = covering() && !LockActivity.asking();
             disarm();
             LockActivity.dismissIfShowing();
             ShellService.lockChanged();
-            if (finger) EdgeGlow.recognised();
         }
     }
 

@@ -257,12 +257,12 @@ final class FavoritesPage extends LinearLayout implements PhoneActivity.Reload {
                     return;
                 }
                 Person p = fav.get(i - 1);
-                Ui.avatar(c, 38 * d, h / 2, 22 * d, Ui.initials(p.name), Tel.photo(a, p.photo));
+                Ui.avatar(c, 38 * d, h / 2, 22 * d, p.initials, Tel.photo(a, p.photo));
                 Ui.font(17, U.semi, T.label);
                 Ui.text(c, p.name, 72 * d, h / 2 - 2 * d, w - 130 * d);
                 Ui.font(14, U.regular, T.label2);
                 G.draw(c, G.PHONE, 79 * d, h / 2 + 15 * d, 13 * d, T.label2);
-                c.drawText(p.types.isEmpty() ? "phone" : Tel.typeLabel(a, p.types.get(0)), 90 * d, h / 2 + 20 * d, Ui.tp);
+                c.drawText(p.label, 90 * d, h / 2 + 20 * d, Ui.tp);
                 G.draw(c, G.INFO, w - 30 * d, h / 2, 23 * d, a.tint);
             }
 
@@ -306,6 +306,7 @@ final class RecentsPage extends LinearLayout implements PhoneActivity.Reload {
     private final ArrayList<Recent> shown = new ArrayList<>();
     private final ListV list;
     private boolean missedOnly;
+    private final Runnable midnight;
 
     RecentsPage(PhoneActivity act) {
         super(act);
@@ -315,6 +316,7 @@ final class RecentsPage extends LinearLayout implements PhoneActivity.Reload {
             missedOnly = k == 1;
             reload();
         });
+        midnight = a::load;
         bar.add(G.NONE, "Clear", () -> {
             if (!a.recents.isEmpty()) {
                 Sheet.confirm(a, "Clear All Recents?", null, "Clear", true, () -> {
@@ -357,17 +359,13 @@ final class RecentsPage extends LinearLayout implements PhoneActivity.Reload {
                 }
                 Recent r = shown.get(i - 1);
                 if (r.type == CallLog.Calls.OUTGOING_TYPE) G.draw(c, G.ARROW_OUT, 24 * d, h / 2 + 12 * d, 15 * d, T.label2);
-                String when = Tel.when(a, r.date);
                 Ui.font(15, U.regular, T.label2, Paint.Align.RIGHT);
-                c.drawText(when, w - 50 * d, h / 2 + 5 * d, Ui.tp);
-                float max = w - 44 * d - 62 * d - Ui.tp.measureText(when);
-                String t = r.title() + (r.ids.size() > 1 ? " (" + r.ids.size() + ")" : "");
+                c.drawText(r.when, w - 50 * d, h / 2 + 5 * d, Ui.tp);
+                float max = w - 44 * d - 62 * d - Ui.tp.measureText(r.when);
                 Ui.font(17, U.semi, r.missed() ? T.red : T.label);
-                Ui.text(c, t, 44 * d, h / 2 - 3 * d, max);
+                Ui.text(c, r.head, 44 * d, h / 2 - 3 * d, max);
                 Ui.font(14, U.regular, T.label2);
-                String sub = r.person != null || r.name != null && !r.name.isEmpty()
-                        ? Tel.typeLabel(a, r.numberType == 0 ? Phone.TYPE_MOBILE : r.numberType) : r.number.isEmpty() ? "unknown" : "phone";
-                Ui.text(c, sub, 44 * d, h / 2 + 17 * d, max);
+                Ui.text(c, r.sub, 44 * d, h / 2 + 17 * d, max);
                 G.draw(c, G.INFO, w - 28 * d, h / 2, 23 * d, a.tint);
             }
 
@@ -425,6 +423,25 @@ final class RecentsPage extends LinearLayout implements PhoneActivity.Reload {
         shown.clear();
         for (Recent r : a.recents) if (!missedOnly || r.missed()) shown.add(r);
         list.reload();
+        removeCallbacks(midnight);
+        postDelayed(midnight, nextDay());
+    }
+
+    /** The rows' "Yesterday" and weekdays are written when the log is read: read it again as the day turns. */
+    private static long nextDay() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        long now = c.getTimeInMillis();
+        c.add(java.util.Calendar.DAY_OF_MONTH, 1);
+        c.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        c.set(java.util.Calendar.MINUTE, 0);
+        c.set(java.util.Calendar.SECOND, 1);
+        return c.getTimeInMillis() - now;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        removeCallbacks(midnight);
     }
 }
 
@@ -497,9 +514,7 @@ final class ContactsPage extends LinearLayout implements PhoneActivity.Reload {
                 Object o = at(i);
                 if (o instanceof Person) {
                     // Last word in semibold, as the iOS list sorts and reads by family name.
-                    String n = ((Person) o).name;
-                    if (n.isEmpty()) n = Tel.pretty(((Person) o).number());
-                    if (n.isEmpty()) n = "No Name";
+                    String n = ((Person) o).shown;
                     int sp = n.lastIndexOf(' ');
                     float x = 16 * d, max = w - 52 * d;
                     if (sp > 0) {

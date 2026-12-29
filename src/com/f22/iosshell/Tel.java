@@ -39,6 +39,8 @@ final class Person {
     boolean starred;
     final ArrayList<String> numbers = new ArrayList<>(2);
     final ArrayList<Integer> types = new ArrayList<>(2);
+    /** What the lists draw, worked out by Tel.contacts() so that scrolling only draws. */
+    String shown = "", initials = "", label = "phone";
     // Filled by Tel.details() for the editor.
     String first = "", last = "", email = "";
 
@@ -60,6 +62,8 @@ final class Recent {
     int type, numberType;
     long date;
     Person person;
+    /** What the row draws, worked out by Tel.recents() so that scrolling only draws. */
+    String head = "", sub = "", when = "";
 
     boolean missed() {
         return type == CallLog.Calls.MISSED_TYPE;
@@ -74,7 +78,8 @@ final class Recent {
 
 /** Contacts, the call log and placing calls: every provider access of the Phone app. */
 final class Tel {
-    private static final LruCache<String, Bitmap> photos = new LruCache<>(48);
+    private static final int PHOTOS = 48;
+    private static final LruCache<String, Bitmap> photos = new LruCache<>(PHOTOS);
     private static String country;
 
     static String country(Context c) {
@@ -161,6 +166,15 @@ final class Tel {
                 p.types.add(k.getInt(2));
             }
         } catch (RuntimeException ignored) {
+        }
+        int warm = 0;
+        for (Person p : out) {
+            p.shown = !p.name.isEmpty() ? p.name : p.numbers.isEmpty() ? "No Name" : pretty(p.number());
+            if (!p.starred) continue;
+            p.initials = Ui.initials(p.name);
+            if (!p.types.isEmpty()) p.label = typeLabel(c, p.types.get(0));
+            // Decoded here, not under the finger. One that cannot be read is not asked for again.
+            if (p.photo != null && warm++ < PHOTOS && photo(c, p.photo) == null) p.photo = null;
         }
         return out;
     }
@@ -320,6 +334,13 @@ final class Tel {
             }
         } catch (RuntimeException ignored) {
         }
+        When when = new When(c);
+        for (Recent r : out) {
+            r.head = r.title() + (r.ids.size() > 1 ? " (" + r.ids.size() + ")" : "");
+            r.when = when.of(r.date);
+            r.sub = r.person != null || r.name != null && !r.name.isEmpty()
+                    ? typeLabel(c, r.numberType == 0 ? Phone.TYPE_MOBILE : r.numberType) : r.number.isEmpty() ? "unknown" : "phone";
+        }
         return out;
     }
 
@@ -337,18 +358,32 @@ final class Tel {
     }
 
     /** "11:10", "Yesterday", "Monday" or a short date, as the Recents list words it. */
+    /** Dates as Recents writes them. Building the formats is the slow part, so a list shares one. */
+    static final class When {
+        private final long day0;
+        private final java.text.DateFormat time, date;
+
+        When(Context c) {
+            Calendar now = Calendar.getInstance();
+            now.set(Calendar.HOUR_OF_DAY, 0);
+            now.set(Calendar.MINUTE, 0);
+            now.set(Calendar.SECOND, 0);
+            now.set(Calendar.MILLISECOND, 0);
+            day0 = now.getTimeInMillis();
+            time = DateFormat.getTimeFormat(c);
+            date = DateFormat.getDateFormat(c);
+        }
+
+        String of(long t) {
+            if (t >= day0) return time.format(new Date(t));
+            if (t >= day0 - 86400000L) return "Yesterday";
+            if (t >= day0 - 6 * 86400000L) return DateFormat.format("EEEE", t).toString();
+            return date.format(new Date(t));
+        }
+    }
+
     static String when(Context c, long t) {
-        Calendar now = Calendar.getInstance(), then = Calendar.getInstance();
-        then.setTimeInMillis(t);
-        now.set(Calendar.HOUR_OF_DAY, 0);
-        now.set(Calendar.MINUTE, 0);
-        now.set(Calendar.SECOND, 0);
-        now.set(Calendar.MILLISECOND, 0);
-        long day0 = now.getTimeInMillis();
-        if (t >= day0) return DateFormat.getTimeFormat(c).format(new Date(t));
-        if (t >= day0 - 86400000L) return "Yesterday";
-        if (t >= day0 - 6 * 86400000L) return DateFormat.format("EEEE", t).toString();
-        return DateFormat.getDateFormat(c).format(new Date(t));
+        return new When(c).of(t);
     }
 
     static String duration(long s) {

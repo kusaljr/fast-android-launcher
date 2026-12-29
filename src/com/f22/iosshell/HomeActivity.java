@@ -118,12 +118,19 @@ public final class HomeActivity extends Activity {
     private static WeakReference<HomeActivity> current = new WeakReference<>(null);
     /** Nothing of Home may be seen or touched: the window is wallpaper only, and allowed over the keyguard. */
     private boolean veiled;
+    /** Until when coming to the front still counts as the unlock that just happened. */
+    private long revealBy;
+    final Reveal reveal = new Reveal(this);
+    /** An app going home: another's, whose card One UI moves, or one of ours. */
+    final Landing landing = new Landing(this);
+    final Flight flight = new Flight(this);
 
     /** See {@link LockController#homeVeiled}. The content goes before the permission is given. */
     static void veil() {
         HomeActivity a = current.get();
         if (a == null || a.veiled) return;
         a.veiled = true;
+        a.reveal.end();
         a.root.setVisibility(View.INVISIBLE);
         a.setShowWhenLocked(true);
     }
@@ -136,7 +143,30 @@ public final class HomeActivity extends Activity {
         a.setShowWhenLocked(false);
         a.root.setVisibility(View.VISIBLE);
         a.veiled = false;
+        a.revealBy = SystemClock.uptimeMillis() + 1500;
+        a.revealIfDue();
         if (a.resumed) a.clockTick.run();
+    }
+
+    /** Behind another app this lapses: going Home later is not an unlock. */
+    private void revealIfDue() {
+        if (!started || veiled || SystemClock.uptimeMillis() > revealBy) return;
+        revealBy = 0;
+        reveal.play();
+    }
+
+    static boolean exists() {
+        return current.get() != null;
+    }
+
+    static HomeActivity get() {
+        return current.get();
+    }
+
+    /** The same without a lock, for {@link TestReceiver}. */
+    static void revealNow() {
+        HomeActivity a = current.get();
+        if (a != null && a.started && !a.veiled) a.reveal.play();
     }
 
     private final Runnable toLock = () -> {
@@ -196,6 +226,12 @@ public final class HomeActivity extends Activity {
                 W = nw;
                 H = nh;
                 geom();
+            }
+
+            @Override
+            protected void dispatchDraw(Canvas c) {
+                super.dispatchDraw(c);
+                flight.draw(c);
             }
         };
         current = new WeakReference<>(this);
@@ -447,12 +483,14 @@ public final class HomeActivity extends Activity {
         if (xf) c.restore();
         // The label stays outside the press/jiggle transform: text drawn under a changing
         // scale or rotation has to be re-rasterised (shadow blur included) every frame.
-        if (label) {
-            if (app.disp == null) {
-                app.disp = TextUtils.ellipsize(app.label, U.label, cellW - U.dp(13), TextUtils.TruncateAt.END);
-            }
-            c.drawText(app.disp, 0, app.disp.length(), cx, top + size + U.dp(17.5f), U.label);
+        if (label) drawLabel(c, app, cx, top + size + U.dp(17.5f));
+    }
+
+    void drawLabel(Canvas c, App app, float cx, float y) {
+        if (app.disp == null) {
+            app.disp = TextUtils.ellipsize(app.label, U.label, cellW - U.dp(13), TextUtils.TruncateAt.END);
         }
+        c.drawText(app.disp, 0, app.disp.length(), cx, y, U.label);
     }
 
     static void drawBadge(Canvas c, float cx, float cy) {
@@ -543,9 +581,16 @@ public final class HomeActivity extends Activity {
                 if (dockHasClock()) dockView.invalidate();
             }
             ui.removeCallbacks(this);
-            ui.postDelayed(this, 1000 - System.currentTimeMillis() % 1000 + 8);
+            ui.postDelayed(this, nextSecond() + 8);
         }
     };
+
+    /** Until a clock should next move, in ms. While an app flies home it sits a second out. */
+    static long nextSecond() {
+        long ms = 1000 - System.currentTimeMillis() % 1000;
+        HomeActivity a = current.get();
+        return a != null && (a.flight.on() || ms < a.landing.calm()) ? ms + 1000 : ms;
+    }
 
     // ------------------------------------------------------------ app model
 
@@ -905,6 +950,45 @@ public final class HomeActivity extends Activity {
         }
     }
 
+    /**
+     * The icon of an app that is being closed, on this page or in the dock, and where that is on screen.
+     * Failing the very activity, any of that app's: tasks do not always start where the icon points.
+     */
+    App findIcon(ComponentName cn, UserHandle user, RectF out) {
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 1 && cn.getPackageName().equals(getPackageName())) break; // ours are many apps in one
+            if (ws.cur < ws.pages.size()) {
+                for (Item it : ws.pages.get(ws.cur).items) {
+                    if (it.type != Item.APP || it.app == null || !matches(it.app, cn, user, pass == 0)) continue;
+                    float l = it.x + (cellW - U.icon) / 2;
+                    out.set(l, it.y, l + U.icon, it.y + U.icon);
+                    return it.app;
+                }
+            }
+            for (int i = 0; i < dock.size() && ws.cur < ws.pages.size(); i++) {
+                if (!matches(dock.get(i), cn, user, pass == 0)) continue;
+                float l = dockView.getLeft() + dockView.left(i), t = dockView.getTop() + dockView.top();
+                out.set(l, t, l + U.icon, t + U.icon);
+                return dock.get(i);
+            }
+        }
+        return null;
+    }
+
+    private static boolean matches(App a, ComponentName cn, UserHandle user, boolean exact) {
+        return (exact ? cn.equals(a.cn) : cn.getPackageName().equals(a.pkg)) && (user == null || user.equals(a.user));
+    }
+
+    /** Whether the page and the dock should leave this icon out: its app is on the way to it. */
+    boolean flying(App app) {
+        return landing.flying(app) || flight.flying(app);
+    }
+
+    void invalidateIcon(App app) {
+        if (dock.contains(app)) dockView.invalidate();
+        for (PageView p : ws.pages) if (p.getVisibility() == View.VISIBLE) p.invalidate();
+    }
+
     private Item homeItem(App app) {
         for (Item it : items) if (it.app == app) return it;
         return null;
@@ -961,6 +1045,7 @@ public final class HomeActivity extends Activity {
 
     void setEdit(boolean on) {
         if (edit == on) return;
+        reveal.end();
         edit = on;
         editBar.setVisibility(on ? View.VISIBLE : View.GONE);
         WindowInsetsController ic = getWindow().getInsetsController();
@@ -1276,8 +1361,9 @@ public final class HomeActivity extends Activity {
         if (!overlayOpen()) new Spotlight(this, az).show();
     }
 
-    void openFolder(String name, ArrayList<App> list, float cx, float cy) {
-        if (!overlayOpen()) new FolderOverlay(this, name, list, cx, cy).show();
+    /** card = the category's card in the library: left, top, side, radius, padding, gap, small gap. */
+    void openFolder(LibraryView.Cat cat, float[] card) {
+        if (!overlayOpen()) new FolderOverlay(this, cat, card).show();
     }
 
     void showWidgetSheet() {
@@ -1440,13 +1526,17 @@ public final class HomeActivity extends Activity {
         } catch (RuntimeException ignored) {
         }
         for (Item it : items) if (it.type == Item.BUILTIN && it.view != null) invalidateTree(((ViewGroup) it.view).getChildAt(0));
+        revealIfDue();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        reveal.end();
         started = false;
         shown = false;
+        landing.end();
+        flight.end();
         ShellService.gpuIdle();
         // Not in onPause: a new intent reaches a resumed activity as pause, intent, resume.
         edgeTaken = false;
@@ -1506,7 +1596,14 @@ public final class HomeActivity extends Activity {
         backdrop.scrim(p * SWITCH_SCRIM);
     }
 
+    /** The home layer behind an app that is flying into it: 1 out of sight, 0 at rest. */
+    void behind(float p) {
+        home.setLayerType(p > 0 ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        receded(Math.min(p, 0.97f)); // never quite: the first frame is to make its texture
+    }
+
     private void recede(float to, float k) {
+        flight.end();
         // One texture for the whole home layer: each frame is a scaled, faded quad.
         if (home.getLayerType() != View.LAYER_TYPE_HARDWARE) home.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         ui.removeCallbacks(swBack);
@@ -1612,6 +1709,7 @@ public final class HomeActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (veiled) return;
+        boolean closed = landing.asked(intent) || flight.begin();
         // HOME straight after the system took a bottom-edge swipe from us: the user swiped
         // up on the Home Screen. On a home page that opens the App Switcher, as on iOS.
         boolean swipe = edgeTaken && SystemClock.uptimeMillis() - edgeAt < 1500;
@@ -1620,7 +1718,7 @@ public final class HomeActivity extends Activity {
         // Otherwise unwind, like iOS: close what is open, then return to the first page.
         if (overlayOpen()) closeOverlays(true);
         else if (edit) setEdit(false);
-        else if (started) ws.snapTo(0);
+        else if (started && !closed) ws.snapTo(0); // an app closes onto the page it was opened from
     }
 
     @Override

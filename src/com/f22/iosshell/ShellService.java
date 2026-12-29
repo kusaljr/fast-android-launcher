@@ -65,7 +65,7 @@ import java.util.Locale;
  *
  * The service cannot read window content. Its single event type (window state changed) is only a
  * trigger to re-check the lock state and to re-pick the status bar glyph colour, and on the Lock
- * Screen tells how a finger on the sensor fared (fingerprint()).
+ * Screen tells when a finger on the sensor was not recognised (fingerprint()).
  */
 public final class ShellService extends AccessibilityService {
     static ShellService inst;
@@ -111,7 +111,7 @@ public final class ShellService extends AccessibilityService {
     private String barPctText = "100";
     private SimpleDateFormat barFmt;
     private final Date barNow = new Date();
-    private final Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final RectF br = new RectF();
     private static final Typeface SEMIBOLD = Typeface.create(Typeface.DEFAULT, 600, false);
     private static final Typeface BOLD = Typeface.create(Typeface.DEFAULT, 700, false);
@@ -135,7 +135,13 @@ public final class ShellService extends AccessibilityService {
 
         @Override
         protected void onDraw(Canvas c) {
-            if (svc.bar && !Island.covering()) svc.drawBar(c, side);
+            if (!svc.bar || Island.covering()) return;
+            c.translate(-getLeftOnScreen(), 0);
+            svc.ear(c, side);
+        }
+
+        private int getLeftOnScreen() {
+            return side == Core.SIDE_NC ? 0 : svc.W - svc.W / 2;
         }
     }
 
@@ -431,10 +437,6 @@ public final class ShellService extends AccessibilityService {
         } catch (PackageManager.NameNotFoundException x) {
             return;
         }
-        if (says(ui, SYSTEM_UI, "kg_background_auth_fingerprint_unlock_succeeded_text", said)) {
-            EdgeGlow.recognised();
-            return;
-        }
         boolean no = says(ui, SYSTEM_UI, "kg_fingerprint_no_match", said);
         for (int i = 0; !no && i < MISSES.length; i++) {
             no = says(ui, SYSTEM_UI, "kg_fingerprint_acquired_" + MISSES[i], said)
@@ -442,9 +444,7 @@ public final class ShellService extends AccessibilityService {
                     || says(fw, "android", "sem_fingerprint_acquired_" + MISSES[i], said);
         }
         if (!no) return;
-        // One UI has already played its own rejection haptic.
-        EdgeGlow.play(true, -1);
-        LockActivity.reject();
+        LockActivity.reject(); // One UI has already played its own rejection haptic
     }
 
     private static final String[] MISSES = {"partial", "insufficient", "too_fast", "too_slow", "light",
@@ -463,7 +463,6 @@ public final class ShellService extends AccessibilityService {
         main.removeCallbacks(lockPoll);
         main.removeCallbacks(trim);
         Island.destroy();
-        EdgeGlow.stop();
         setBar(false);
         detachSheet();
         detachStrips();
@@ -554,8 +553,10 @@ public final class ShellService extends AccessibilityService {
     /** Programmatic open, used by the setup screen's preview buttons. */
     void open(int side) {
         if (syncLock()) return;
+        boolean fresh = !sheetOn;
         attachSheet();
-        Core.nativeOpen(side);
+        if (fresh && sheetOn) sheet.openWhenReady(side);
+        else Core.nativeOpen(side);
         sheet.kick();
     }
 
@@ -564,20 +565,21 @@ public final class ShellService extends AccessibilityService {
      * render targets and the driver's heap for the life of the process (~30 MB here), because
      * the trim that frees them is only sent to apps that go to the background, and the always-on
      * (software) strips keep us "visible". So half a minute after the sheet has gone we do it
-     * ourselves: tear the idle context down, then give the freed heap back to the kernel. The
-     * next pull-down simply recreates the context.
+     * ourselves, then give the freed heap back to the kernel. With a Home Screen in the process the
+     * context itself stays, with its shaders, icons and glyphs: without them Home takes 70 ms longer
+     * to appear, and an app that is swiped away hangs in the air for as long. Otherwise the next
+     * pull-down simply recreates it.
      */
     private final Runnable trim = () -> {
         // The Home Screen, Lock Screen and settings screen share this process and its GL context:
         // never pull it from under one that is on screen. Whichever is showing calls gpuIdle()
         // again when it stops, so there is nothing to poll for.
-        if (sheetOn || HomeActivity.shown || LockActivity.showing || SettingsActivity.shown || AppAct.shown > 0
-                || EdgeGlow.on()) return;
+        if (sheetOn || HomeActivity.shown || LockActivity.showing || SettingsActivity.shown || AppAct.shown > 0) return;
         try {
             // Hidden, but on the "max-target-P" list, which is why the manifest targets API 28.
+            int level = HomeActivity.exists() ? TRIM_MEMORY_UI_HIDDEN : TRIM_MEMORY_COMPLETE;
             Class<?> g = Class.forName("android.view.WindowManagerGlobal");
-            g.getMethod("trimMemory", int.class).invoke(g.getMethod("getInstance").invoke(null),
-                    TRIM_MEMORY_COMPLETE);
+            g.getMethod("trimMemory", int.class).invoke(g.getMethod("getInstance").invoke(null), level);
         } catch (Throwable t) {
             try {
                 // Public fallback: destroying any render context purges GPU resources that
@@ -786,17 +788,47 @@ public final class ShellService extends AccessibilityService {
         return true;
     }
 
+    boolean barOn() {
+        return bar && stripsOn;
+    }
+
+    /** Where the glyphs of either side stand when there is no Island, from that side of the screen. */
+    float rest(int side) {
+        if (side == Core.SIDE_NC) return cutL > 0 ? cutL * 0.5f : 46 * d;
+        return cutR > 0 ? (W - cutR) * 0.5f : 58 * d;
+    }
+
+    /**
+     * One side of the status bar, in screen coordinates: where the Island pushes it, as much of it as it
+     * lets through. The strips do this, except while the card is open or moving: then the Island does, so
+     * that both are always in the same frame.
+     */
+    void ear(Canvas c, int side) {
+        float al = Island.earAlpha(), x = Island.earX(side, rest(side)), cy = sb * 0.5f + 1.5f * d;
+        if (al < 0.01f) return;
+        if (side != Core.SIDE_NC) x = W - x;
+        if (al >= 1) {
+            drawBar(c, side, x);
+            return;
+        }
+        // Glyphs lie over one another: they fade as one.
+        float s = Island.earScale();
+        int n = c.saveLayerAlpha(x - 50 * d, 0, x + 50 * d, sb + 8 * d, Math.round(al * 255));
+        c.scale(s, s, x, cy);
+        drawBar(c, side, x);
+        c.restoreToCount(n);
+    }
+
     void redrawBar() {
         if (left != null) left.invalidate();
         if (right != null) right.invalidate();
     }
 
-    /** iOS-style glyphs for one half of the status bar: time on the left, signal/Wi-Fi/battery on the right. */
-    void drawBar(Canvas c, int side) {
+    /** iOS-style glyphs for one half of the status bar, around cx: time on the left, signal/Wi-Fi/battery on the right. */
+    private void drawBar(Canvas c, int side, float cx) {
         final Paint p = bp;
         final int ink = barDark ? 0xFF000000 : 0xFFFFFFFF;
         final float cy = sb * 0.5f + 1.5f * d;
-        final int half = W / 2;
         if (barDark) {
             p.clearShadowLayer();
         } else {
@@ -805,20 +837,12 @@ public final class ShellService extends AccessibilityService {
         p.setStyle(Paint.Style.FILL);
         p.setColor(ink);
         if (side == Core.SIDE_NC) {
-            float cx = cutL > 0 ? cutL * 0.5f : 46 * d;
-            int il = Island.left();
-            if (il > 0) cx = Math.min(cx, Math.max(il * 0.5f, 26 * d)); // the pill is wider than the notch
             p.setTypeface(SEMIBOLD);
             p.setTextSize(16.5f * d);
             p.setTextAlign(Paint.Align.CENTER);
             c.drawText(barTime, cx, cy + 5.9f * d, p);
             return;
         }
-        // right ear, in this strip's local coordinates
-        float earL = cutR > 0 ? cutR - (W - half) : half - 150 * d;
-        float cx = cutR > 0 ? (earL + half) * 0.5f : half - 58 * d;
-        int ir = Island.right();
-        if (ir > 0) cx = Math.min(Math.max(cx, (ir - (W - half) + half) * 0.5f), half - 38 * d);
         float sigW = 17 * d, wifiW = barWifi ? 16.5f * d + 6 * d : 0, batW = 27 * d;
         float x = cx - (sigW + 6 * d + wifiW + batW) * 0.5f;
         float base = cy + 5.6f * d;

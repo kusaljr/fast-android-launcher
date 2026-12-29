@@ -4,9 +4,12 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,7 +29,25 @@ import android.telecom.TelecomManager;
  * account disabled until `telecom set-phone-account-enabled` switches it on.
  */
 public final class TestCalls extends ConnectionService {
-    static final String APP_CHANNEL = "test_call";
+    static final String APP_CHANNEL = "test_call", MSG_CHANNEL = "test_message";
+
+    /** What a messenger posts: a conversation with the sender's picture, opening our settings. No text: takes it away. */
+    static void message(Context c, String name, String text, long at) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (text == null) {
+            nm.cancel(MSG_CHANNEL, 1);
+            nm.deleteNotificationChannel(MSG_CHANNEL);
+            return;
+        }
+        nm.createNotificationChannel(new NotificationChannel(MSG_CHANNEL, "Test message", NotificationManager.IMPORTANCE_DEFAULT));
+        Bitmap face = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+        face.eraseColor(0xFFBF5AF2);
+        Person who = new Person.Builder().setName(name).setIcon(Icon.createWithBitmap(face)).build();
+        nm.notify(MSG_CHANNEL, 1, new Notification.Builder(c, MSG_CHANNEL).setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setStyle(new Notification.MessagingStyle(new Person.Builder().setName("Me").build()).addMessage(text, at, who))
+                .setContentIntent(PendingIntent.getActivity(c, 0, new Intent(c, SettingsActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true).build());
+    }
 
     /** What Signal or WhatsApp post for a call: a category, two buttons and a full screen intent. */
     static void appCall(Context c, String op, String name) {

@@ -78,6 +78,8 @@ final class Ui {
     static final RectF r = new RectF();
     static final Path path = new Path();
     private static final float[] radii = new float[8];
+    private static Shader disc;
+    private static float discR;
     static Typeface light, thin, round;
 
     static {
@@ -164,8 +166,14 @@ final class Ui {
             return;
         }
         fill.setColor(0xFFFFFFFF); // a shader is modulated by the paint's alpha
-        fill.setShader(new LinearGradient(0, cy - rad, 0, cy + rad, 0xFFA7ADBA, 0xFF858A95, Shader.TileMode.CLAMP));
-        c.drawCircle(cx, cy, rad, fill);
+        if (disc == null || discR != rad) {
+            discR = rad;
+            disc = new LinearGradient(0, -rad, 0, rad, 0xFFA7ADBA, 0xFF858A95, Shader.TileMode.CLAMP);
+        }
+        fill.setShader(disc);
+        c.translate(cx, cy);
+        c.drawCircle(0, 0, rad, fill);
+        c.translate(-cx, -cy);
         fill.setShader(null);
         if (initials == null || initials.isEmpty()) {
             fill.setColor(0xFFFFFFFF);
@@ -360,6 +368,12 @@ abstract class AppAct extends Activity {
             return WindowInsets.CONSUMED;
         });
         setContentView(root);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        Flight.watch(this, e);
+        return super.dispatchTouchEvent(e);
     }
 
     @Override

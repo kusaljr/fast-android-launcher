@@ -58,6 +58,12 @@ public final class SettingsActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        Flight.watch(this, e);
+        return super.dispatchTouchEvent(e);
+    }
+
+    @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         handle(i);
@@ -179,14 +185,14 @@ public final class SettingsActivity extends Activity {
     // ───────────────────────── view ─────────────────────────
 
     static final class Panel extends View implements Choreographer.FrameCallback {
-        // Rows 0-2 are switches, 3-6 previews (two per line), 7-12 permission status.
-        private static final int SW = 3, PV = 4, ST = 6, ROWS = SW + PV + ST;
-        private static final String[] TITLE = {"Lock Screen", "Liquid Glass Shade", "iOS Status Bar",
+        // Rows 0-3 are switches, 4-7 previews (two per line), 8-13 permission status.
+        private static final int SW = 4, PV = 4, ST = 6, ROWS = SW + PV + ST;
+        private static final String[] TITLE = {"Lock Screen", "Liquid Glass Shade", "iOS Status Bar", "Private Mode",
                 "Control Center", "Notification Center", "Lock Screen", "App Switcher",
                 "Accessibility Service", "Notification Listener", "Write Settings", "Do Not Disturb Access",
                 "Display Over Other Apps", "Default Home App"};
         private static final String[] SUB = {"Shown over the stock keyguard", "Edge pull-downs and the split shade",
-                "Hides the stock icons · ADB / Shizuku",
+                "Hides the stock icons · ADB / Shizuku", "Notifications hide the sender and message",
                 "top-right", "top-left", "preview", "bottom swipe",
                 "Shade, status bar, App Switcher", "Live notifications + media", "Brightness & rotation lock",
                 "Focus toggle", "Lets the Lock Screen open", "Home Screen"};
@@ -218,6 +224,7 @@ public final class SettingsActivity extends Activity {
             on[1] = act.prefs.getBoolean("shade", true);
             on[2] = act.prefs.getBoolean("blocked", false)
                     && Math.abs(act.prefs.getLong("boot", -9) - ShellService.bootStamp()) <= 2;
+            on[3] = ShellNotifications.isPrivate(act);
             ok[0] = ShellService.inst != null || act.secureHas("enabled_accessibility_services");
             ok[1] = act.secureHas("enabled_notification_listeners");
             ok[2] = Settings.System.canWrite(act);
@@ -320,13 +327,22 @@ public final class SettingsActivity extends Activity {
                 case 0: LockController.setEnabled(act, !on[0]); break;
                 case 1: ShellService.setShade(act, !on[1]); break;
                 case 2: act.setBlocked(!on[2]); break;
-                case 7: act.go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); break;
-                case 8: act.go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); break;
-                case 9: act.go(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse(pkg))); break;
-                case 10: act.go(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); break;
-                case 11: act.go(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse(pkg))); break;
-                case 12: act.go(new Intent(Settings.ACTION_HOME_SETTINGS)); break;
-                default: act.preview(WHAT[r - SW]); break;
+                case 3: ShellNotifications.setPrivate(act, !on[3]); break;
+                case 8: act.go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); break;
+                case 9: act.go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); break;
+                case 10: act.go(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse(pkg))); break;
+                case 11: act.go(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); break;
+                case 12: act.go(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse(pkg))); break;
+                case 13: act.go(new Intent(Settings.ACTION_HOME_SETTINGS)); break;
+                default:
+                    // Something is about to cover this screen: be still under it, or every frame
+                    // of its entrance has two full screens to draw.
+                    for (float[] s : spring) {
+                        s[0] = 1;
+                        s[1] = 0;
+                    }
+                    act.preview(WHAT[r - SW]);
+                    return;
             }
             refresh();
         }

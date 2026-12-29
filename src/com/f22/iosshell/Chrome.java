@@ -50,12 +50,12 @@ final class DockView extends View {
         press.s[0] = 1;
     }
 
-    private float left(int i) {
+    float left(int i) {
         float cell = getWidth() / 4f;
         return (4 - a.dock.size()) * cell / 2 + i * cell + (cell - U.icon) / 2;
     }
 
-    private float top() {
+    float top() {
         return (getHeight() - U.icon) / 2f;
     }
 
@@ -72,6 +72,7 @@ final class DockView extends View {
         long now = edit ? SystemClock.uptimeMillis() : 0;
         for (int i = 0; i < a.dock.size(); i++) {
             App app = a.dock.get(i);
+            if (a.flying(app)) continue;
             boolean p = app == pressed;
             a.drawApp(c, app, left(i), top(), U.icon, p ? press.s[0] : 1f,
                     edit ? PageView.jiggle(now, i + 1) : 0f, false, edit, p && press.target < 1f);

@@ -342,3 +342,156 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeAppCategory(
         _ => 5,
     }
 }
+
+// ───────────────────────────── App Library folder ─────────────────────────────
+
+/// Everything the opening of an App Library category needs to know, in pixels.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Folder {
+    /// The card in the library: left, top, side, corner radius.
+    pub(crate) src: [f32; 4],
+    /// Its padding, the gap between its four places, and between the small icons in the fourth.
+    pub(crate) pad: [f32; 3],
+    /// The open panel: left, top, right, bottom, corner radius.
+    pub(crate) dst: [f32; 5],
+    /// Its grid of four columns: column width, icon size, top padding, row height, scroll offset.
+    pub(crate) grid: [f32; 5],
+}
+
+const FOLDER_HEAD: usize = 8;
+
+/// Where icon `i` of `n` sits in the closed card: x, y, size. The first three have a place each and
+/// the fourth is shared by the next four, unless the fourth app is the last. Later ones wait,
+/// without a size, in the middle of the small icon they come out from behind.
+fn folder_slot(f: &Folder, i: usize, n: usize) -> [f32; 3] {
+    let [pad, gap, mini_gap] = f.pad;
+    let big = (f.src[2] - 2.0 * pad - gap) * 0.5;
+    let at = |k: usize, step: f32| ((k % 2) as f32 * step, (k / 2) as f32 * step);
+    if i < 3 || n <= 4 {
+        let (x, y) = at(i, big + gap);
+        return [f.src[0] + pad + x, f.src[1] + pad + y, big];
+    }
+    let mini = (big - mini_gap) * 0.5;
+    let (x, y) = at((i - 3) % 4, mini + mini_gap);
+    let (x, y) = (f.src[0] + pad + big + gap + x, f.src[1] + pad + big + gap + y);
+    if i < 7 { [x, y, mini] } else { [x + mini * 0.5, y + mini * 0.5, 0.0] }
+}
+
+/// One frame of a category growing out of its card into a panel in the middle of the screen; `p` is
+/// the spring, 0 closed, 1 open, past 1 as it overshoots. Writes left, top, right, bottom, radius,
+/// title alpha, title drop (1 -> 0), label alpha, then x, y, size for each of the `n` icons.
+/// Returns how many icons that was.
+pub(crate) fn folder(f: &Folder, p: f32, n: usize, out: &mut [f32]) -> usize {
+    if out.len() < FOLDER_HEAD {
+        return 0;
+    }
+    let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+    let pc = clampf(p, 0.0, 1.0);
+    let swing = pc * (1.0 - pc); // nothing at either end
+    let [sl, st, ss, sr] = f.src;
+    let [dl, dt, dr, db, rad] = f.dst;
+    // The middle travels straight; the width runs a little ahead of the height.
+    let (pw, ph) = (p + 0.35 * swing, p - 0.10 * swing);
+    let (cx, cy) = (mix(sl + ss * 0.5, (dl + dr) * 0.5, p), mix(st + ss * 0.5, (dt + db) * 0.5, p));
+    let (w, h) = (maxf(mix(ss, dr - dl, pw), 1.0), maxf(mix(ss, db - dt, ph), 1.0));
+    out[0] = cx - w * 0.5;
+    out[1] = cy - h * 0.5;
+    out[2] = cx + w * 0.5;
+    out[3] = cy + h * 0.5;
+    out[4] = minf(mix(sr, rad, pc), minf(w, h) * 0.5);
+    let title = smooth((pc - 0.40) / 0.55);
+    out[5] = title;
+    out[6] = 1.0 - title;
+    out[7] = smooth((pc - 0.80) / 0.19);
+    let [cell, icon, top, row, scroll] = f.grid;
+    let m = n.min((out.len() - FOLDER_HEAD) / 3);
+    for i in 0..m {
+        let from = folder_slot(f, i, n);
+        let to = [
+            dl + (i % 4) as f32 * cell + (cell - icon) * 0.5,
+            dt + top + (i / 4) as f32 * row - scroll,
+            icon,
+        ];
+        // They leave one after another, first to last, and still arrive together.
+        let q = p - 0.55 * swing * minf(i as f32 / 11.0, 1.0);
+        for k in 0..3 {
+            out[FOLDER_HEAD + i * 3 + k] = mix(from[k], to[k], q);
+        }
+    }
+    m
+}
+
+/// `int nativeFolder(float p, int n, float[] geo, float[] out)`: see [`folder`]; `geo` is [`Folder`]
+/// field by field, 17 floats, and `out` holds 8 + 3 n.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeFolder(env: Env, _c: Obj, p: f32, n: i32, geo: Obj, out: Obj) -> i32 {
+    let mut g = [0f32; 17];
+    if get_region(env, geo, GET_FLOAT_ARRAY_REGION, &mut g) < g.len() {
+        return 0;
+    }
+    let f: Folder = core::mem::transmute(g);
+    let mut buf = [0f32; FOLDER_HEAD + 3 * 64];
+    let len = alen(env, out).min(buf.len());
+    let m = folder(&f, p, n.max(0) as usize, &mut buf[..len]);
+    set_region(env, out, SET_FLOAT_ARRAY_REGION, &buf[..len.min(FOLDER_HEAD + m * 3)]);
+    m as i32
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    const F: Folder = Folder {
+        src: [40.0, 560.0, 300.0, 56.0],
+        pad: [28.0, 24.0, 9.0],
+        dst: [26.0, 600.0, 694.0, 1004.0, 56.0],
+        grid: [167.0, 112.0, 38.0, 181.0, 0.0],
+    };
+
+    fn near(a: &[f32], b: &[f32]) -> bool {
+        a.iter().zip(b).all(|(x, y)| absf(x - y) < 0.01)
+    }
+
+    #[test]
+    fn starts_as_the_card_and_ends_as_the_panel() {
+        let mut o = [0f32; 8 + 3 * 12];
+        assert_eq!(folder(&F, 0.0, 12, &mut o), 12);
+        assert!(near(&o[..8], &[40.0, 560.0, 340.0, 860.0, 56.0, 0.0, 1.0, 0.0]));
+        assert!(near(&o[8..11], &[68.0, 588.0, 110.0]), "first place");
+        assert!(near(&o[17..20], &[202.0, 722.0, 50.5]), "first small icon");
+        assert_eq!(o[8 + 7 * 3 + 2], 0.0, "the eighth is not in the card");
+        folder(&F, 1.0, 12, &mut o);
+        assert!(near(&o[..8], &[26.0, 600.0, 694.0, 1004.0, 56.0, 1.0, 0.0, 1.0]));
+        assert!(near(&o[8..11], &[53.5, 638.0, 112.0]));
+        assert!(near(&o[8 + 15..8 + 18], &[53.5 + 167.0, 819.0, 112.0]), "second row, second column");
+        // With just four, the fourth has a whole place.
+        folder(&F, 0.0, 4, &mut o);
+        assert!(near(&o[17..20], &[202.0, 722.0, 110.0]));
+    }
+
+    #[test]
+    fn grows_steadily_and_bounces_past_the_end() {
+        let mut o = [0f32; 8 + 3 * 12];
+        let (mut w, mut h, mut size) = (0.0, 0.0, [0f32; 12]);
+        for i in 0..=100 {
+            folder(&F, i as f32 / 100.0, 12, &mut o);
+            assert!(o[2] - o[0] >= w && o[3] - o[1] >= h, "at {i}");
+            w = o[2] - o[0];
+            h = o[3] - o[1];
+            for k in 0..12 {
+                assert!(o[8 + k * 3 + 2] >= size[k] - 1e-3, "icon {k} at {i}");
+                size[k] = o[8 + k * 3 + 2];
+            }
+        }
+        folder(&F, 1.04, 12, &mut o);
+        assert!(o[2] - o[0] > w && o[3] - o[1] > h);
+    }
+
+    #[test]
+    fn never_writes_past_the_buffer() {
+        assert_eq!(folder(&F, 0.5, 40, &mut [0f32; 8 + 3 * 5]), 5);
+        assert_eq!(folder(&F, 0.5, 40, &mut [0f32; 3]), 0);
+        assert_eq!(folder(&F, 0.5, 0, &mut [0f32; 8]), 0);
+    }
+}

@@ -70,14 +70,6 @@ public final class LockActivity extends Activity
     private boolean mResumed;
     private boolean mUnlockOnResume;
     private long mHomeAt;
-    /** The system PIN prompt we asked for is up. */
-    private boolean mAsking;
-
-    /** An unlock arriving now is the answer to our PIN prompt rather than a finger on the sensor. */
-    static boolean asking() {
-        LockActivity a = sCurrent.get();
-        return a != null && a.mAsking;
-    }
 
     static void reject() {
         LockActivity a = sCurrent.get();
@@ -303,7 +295,6 @@ public final class LockActivity extends Activity
         showing = true;
         ShellService.lockChanged();
         // Covers a bouncer abandoned by switching the screen off, where no cancel callback arrives.
-        mAsking = false;
         if (mView != null) {
             mView.snapToRest();
             if (LockController.isCameraFromLock()) mView.prepareEntrance();
@@ -449,10 +440,26 @@ public final class LockActivity extends Activity
         unlockThen(() -> openNotification(notifToOpen));
     }
 
+    @Override
+    public void onOpenPlayer(android.media.session.MediaController player) {
+        if (player == null) return;
+        final PendingIntent pi = player.getSessionActivity();
+        final String pkg = player.getPackageName();
+        unlockThen(() -> {
+            try {
+                if (pi != null) {
+                    pi.send();
+                    return;
+                }
+            } catch (PendingIntent.CanceledException ignored) {
+            }
+            Media.open(this, pkg);
+        });
+    }
+
     private void unlockThen(final Runnable then) {
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         if (km != null && km.isKeyguardLocked()) {
-            mAsking = true;
             km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
                 @Override
                 public void onDismissSucceeded() {
@@ -462,7 +469,6 @@ public final class LockActivity extends Activity
 
                 @Override
                 public void onDismissCancelled() {
-                    mAsking = false;
                     if (mView != null) {
                         mView.resetUnlockState();
                     }
@@ -470,7 +476,6 @@ public final class LockActivity extends Activity
 
                 @Override
                 public void onDismissError() {
-                    mAsking = false;
                     // Finishing while still locked would uncover the stock lockscreen.
                     if (isKeyguardLocked()) {
                         if (mView != null) mView.resetUnlockState();

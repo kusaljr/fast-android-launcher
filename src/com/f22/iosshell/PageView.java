@@ -105,7 +105,11 @@ final class PageView extends ViewGroup {
                 if (edit) HomeActivity.drawBadge(c, it.x + inset + U.dp(2), it.y + U.dp(2));
                 continue;
             }
-            if (it == a.dragItem || it.app == null) continue;
+            if (it == a.dragItem || it.app == null || a.reveal.draw(c, this, it)) continue;
+            if (a.flying(it.app)) {
+                a.drawLabel(c, it.app, it.x + a.cellW / 2, it.y + U.icon + U.dp(17.5f));
+                continue;
+            }
             boolean p = it == pressed;
             a.drawApp(c, it.app, it.x + inset, it.y, U.icon, p ? press.s[0] : 1f,
                     edit ? jiggle(now, i) : 0f, true, edit, p && press.target < 1f);

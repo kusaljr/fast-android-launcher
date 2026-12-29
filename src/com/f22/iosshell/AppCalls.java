@@ -199,23 +199,20 @@ final class AppCalls {
         float d = ctx.getResources().getDisplayMetrics().density;
         int px = Math.round(116 * d);
         c.face = bitmap(ctx, pic, px);
-        try {
-            c.icon = bitmap(ctx.getPackageManager().getApplicationIcon(c.pkg), px);
-        } catch (Exception ignored) {
-        }
-        c.chip = chip(ctx, c, d);
+        c.icon = appIcon(ctx, c.pkg, px);
+        c.chip = chip(ctx, c.face, c.icon, d);
         return c;
     }
 
     /** The Island's picture, finished: it redraws in software, so a frame should be one plain copy. */
-    private static Bitmap chip(Context ctx, C c, float d) {
+    static Bitmap chip(Context ctx, Bitmap face, Bitmap icon, float d) {
         Bitmap b = Bitmap.createBitmap(Math.round(CHIP * d), Math.round(CHIP * d), Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(b);
         U.ensure(ctx);
         Ui.init();
-        Ui.avatar(cv, 22 * d, 22 * d, 22 * d, "", c.face != null ? c.face : c.icon);
-        if (c.face != null && c.icon != null) // which app, on the corner of the caller's picture
-            cv.drawBitmap(c.icon, null, new RectF(28 * d, 28 * d, CHIP * d, CHIP * d), U.bmp);
+        Ui.avatar(cv, 22 * d, 22 * d, 22 * d, "", face != null ? face : icon);
+        if (face != null && icon != null) // which app, on the corner of the caller's picture
+            cv.drawBitmap(icon, null, new RectF(28 * d, 28 * d, CHIP * d, CHIP * d), U.bmp);
         return b;
     }
 
@@ -232,7 +229,15 @@ final class AppCalls {
         return p instanceof PendingIntent ? (PendingIntent) p : null;
     }
 
-    private static Bitmap bitmap(Context ctx, Icon i, int px) {
+    static Bitmap appIcon(Context ctx, String pkg, int px) {
+        try {
+            return bitmap(ctx.getPackageManager().getApplicationIcon(pkg), px);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static Bitmap bitmap(Context ctx, Icon i, int px) {
         try {
             return i == null ? null : bitmap(i.loadDrawable(ctx), px);
         } catch (RuntimeException e) {

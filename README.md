@@ -37,6 +37,8 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Dynamic live icons:**
   - **Clock** renders live hour, minute, and ticking orange second hands directly over a GPU-cached dial.
   - **Digital Patro** (`com.rudrakx.calendar`) dynamically renders today's Nepali Bikram Sambat weekday and date, refreshing automatically at midnight.
+- **Unlock reveal:** After an unlock the icons and widgets fall into place from in front of the screen, the middle first, as the dock rises from below. The motion is one Rust call per frame over pre-rendered GPU textures, held at the panel's 90 Hz.
+- **Apps close into their icons:** An app swiped away shrinks and becomes its icon, on the page or in the dock. For other apps Home answers One UI's gesture with the icon's place and its GPU buffer, draws one frame, and leaves the rest to the compositor. The bundled apps, for which One UI runs no gesture, are flown home by Rust from a picture taken while the finger is still moving.
 - **Spotlight search:** Pull down anywhere on the Home Screen for Rust fuzzy app search, suggestions, and tap-outside-to-dismiss behavior.
 
 ### Adaptive Liquid Glass Lock Screen
@@ -44,11 +46,13 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Rust wallpaper depth effect:** Analyzes a subsampled copy of the current wallpaper off the UI thread (~1.5–5 ms), fits the clock height to the skyline/subject, adapts glass tint/rim/scrim, and caches only a few-KB `ALPHA_8` mask so foreground peaks cleanly overlap the clock base.
 - **Nepali + Gregorian date & bottom circular glass widgets:** Shows both calendars (`Tuesday, Dec 29 · १४ पुष`) above the clock and three circular Liquid Glass widgets above Flashlight & Camera (Battery + temperature, Next Alarm / Clock, Nepali date + month progress ring).
 - **Single-stack notifications & privacy:** Collapses resting notifications into one peeking stack and redacts sensitive/private content (messages, emails, OTPs, VoIP calls) while locked.
-- **Side-edge fingerprint glow:** 90 fps emerald-green unlock bloom and crimson-red rejection pulse + padlock shake anchored at the side-mounted fingerprint key, with zero idle memory overhead.
+- **Now Playing card:** Whatever is playing shows above the Flashlight and Camera buttons with its cover, the Island's wavy seek bar, and previous / pause / next, all usable without unlocking. Notifications and the clock make room for it.
+- **Private Mode** (iOS Shell settings): every notification in the Dynamic Island, Notification Center, and Lock Screen shows only its app, never the sender or the text, even while unlocked.
 
 ### Liquid Glass Shade & Dynamic Island
 - **Split shade:** Top-left pull-down for Notification Center, top-right pull-down for Control Center, frosted directly from the live screen buffer in Rust (`AHardwareBuffer`), with interactive connectivity, brightness, volume, Focus/DND, flashlight, media, and quick-launch controls.
-- **Dynamic Island:** Live pill and expanded cards for phone calls, VoIP calls (Signal, WhatsApp, Messenger), alarms, timers, stopwatch, and media playback.
+- **Dynamic Island:** Live pill and expanded cards for incoming messages and VoIP calls (Signal, WhatsApp, Messenger), phone calls, alarms, timers, stopwatch, and media playback. Its edge is a liquid surface simulated in Rust: it swells as the card pours open, follows the finger, and squeezes back into the pill.
+- **Glass edge and a living status bar:** The Island's outline catches the light, tinted by what is inside, and the light runs round it as it opens and closes. The clock and battery are pushed aside by its edge and come back out from behind it, drawn in the same frame as the card. A message's picture pops up and its lines rise into place; the card is as high as they need, and springs to its new size when another one comes.
 - **Custom iOS status bar** replacing stock icons when enabled via ADB/Shizuku.
 
 ### Five Bundled Native Apps
@@ -68,10 +72,12 @@ ios-shell/
 ├── rust_core/src/          # no_std Rust JNI library (libiosshell.so)
 │   ├── sys.rs              # Closed-form springs, rubber-band, allocator helpers
 │   ├── home.rs             # Fuzzy app search, squircle geometry, blur, categories
-│   ├── lock.rs             # Adaptive clock vectors, wallpaper depth mask, card layout, BS calendar, glow
+│   ├── lock.rs             # Adaptive clock vectors, wallpaper depth mask, card layout, BS calendar
 │   ├── shade.rs            # Liquid Glass shade physics, edge mesh, HardwareBuffer frost
 │   ├── calls.rs            # VoIP notification parsing & locked call screen motion
 │   ├── island.rs           # Dynamic Island layout & springs
+│   ├── reveal.rs           # Home Screen entrance after an unlock
+│   ├── land.rs             # A bundled app shrinking into its icon
 │   ├── apps.rs             # T9 search, notes search, alarm/time formatting
 │   ├── calc.rs             # Scientific expression parser & formatter
 │   └── camera.rs           # Alignment, HDR+ fusion, Night/Astro stacker, bokeh, tone & sharpening
