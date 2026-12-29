@@ -20,6 +20,40 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeSwipeChoreography(
     set_region(env, out, SET_FLOAT_ARRAY_REGION, &v);
 }
 
+/// Length of the fingerprint glow, s: [recognised, rejected].
+const GLOW: [f32; 2] = [0.34, 0.38];
+
+/// The fingerprint glow `t` seconds in, everything 0..1 except the shake:
+/// [halo alpha, halo reach, core alpha, spread along the edge, lip alpha, lip length, shake -1..1].
+/// The lip strikes first and goes first, the halo swells behind it and outlives it. A rejection
+/// strikes harder, and shakes the padlock three times. None once it is over.
+fn glow(rejected: bool, t: f32) -> Option<[f32; 7]> {
+    let end = GLOW[rejected as usize];
+    if !(t < end) {
+        return None;
+    }
+    let t = maxf(t, 0.0);
+    let (rise, hold) = if rejected { (0.045, 0.085) } else { (0.075, 0.105) };
+    let fall = |from: f32, to: f32| 1.0 - smooth((t - from) / (to - from));
+    let halo = smooth(t / rise) * fall(hold, end);
+    let core = smooth(t / (rise * 0.8)) * fall(hold * 0.8, end * 0.86);
+    let lip = smooth(t / (rise * 0.6)) * fall(hold, end * 0.92);
+    // Critically damped: leaves the key fast and coasts to rest without ever turning back.
+    let x = t * if rejected { 30.0 } else { 24.0 };
+    let out = 1.0 - (1.0 + x) * unsafe { expf(-x) };
+    let u = t / end;
+    let shake = if rejected { (1.0 - u) * (1.0 - u) * unsafe { sinf(2.0 * PI * 3.0 * u) } } else { 0.0 };
+    Some([halo, 0.42 + 0.58 * out, core, 0.55 + 0.45 * out, lip, 0.45 + 0.55 * out, shake])
+}
+
+/// `int nativeGlow(int rejected, float t, float[] out)`: see `glow`. 0 (and all zeros) once over.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeGlow(env: Env, _c: Obj, rejected: i32, t: f32, out: Obj) -> i32 {
+    let g = glow(rejected != 0, t);
+    set_region(env, out, SET_FLOAT_ARRAY_REGION, &g.unwrap_or([0.0; 7]));
+    g.is_some() as i32
+}
+
 const MAX_CARDS: usize = 24;
 
 /// How many cards show in the resting deck: the newest, and the edges of two behind it.
@@ -1164,5 +1198,38 @@ mod tests {
         let (nb, wb) = clock(9, 41, true, 632.0, 650.0, &mut b);
         assert_eq!((na, wa, a[0]), (nb, wb, b[0]));
         assert!(clock(9, 41, false, 632.0, 300.0, &mut a).0 < na, "12-hour time drops the leading zero");
+    }
+
+    fn glow_frames(rejected: bool) -> Vec<[f32; 7]> {
+        (0..).map_while(|i| glow(rejected, i as f32 / 90.0)).collect()
+    }
+
+    #[test]
+    fn the_glow_blooms_once_and_leaves_nothing_behind() {
+        for rejected in [false, true] {
+            let f = glow_frames(rejected);
+            assert!((28..=36).contains(&f.len()), "{} frames", f.len());
+            assert_eq!([f[0][0], f[0][2], f[0][4], f[0][6]], [0.0; 4], "starts from nothing");
+            let last = glow(rejected, GLOW[rejected as usize] - 1e-4).unwrap();
+            assert!(last[0] < 0.01 && last[2] < 0.01 && last[4] < 0.01 && absf(last[6]) < 0.01, "ends in nothing");
+            for c in [0, 2, 4] {
+                let peak = (0..f.len()).max_by(|&a, &b| f[a][c].total_cmp(&f[b][c])).unwrap();
+                assert!(f[peak][c] > 0.9 && peak <= 11, "channel {c} peaks at {peak}");
+                assert!(f[..peak].windows(2).all(|w| w[0][c] <= w[1][c]), "one rise");
+                assert!(f[peak..].windows(2).all(|w| w[0][c] >= w[1][c]), "one fall");
+            }
+            for c in [1, 3, 5] {
+                assert!(f.windows(2).all(|w| w[0][c] <= w[1][c]) && f.iter().all(|g| g[c] > 0.0 && g[c] <= 1.0));
+            }
+            assert!(glow(rejected, 9.0).is_none() && glow(rejected, f32::NAN).is_none());
+        }
+    }
+
+    #[test]
+    fn only_a_rejection_shakes() {
+        assert!(glow_frames(false).iter().all(|g| g[6] == 0.0));
+        let s: Vec<f32> = glow_frames(true).iter().map(|g| g[6]).collect();
+        assert_eq!(s.windows(2).filter(|w| w[0] * w[1] < 0.0).count(), 5, "three swings each way");
+        assert!(s.iter().all(|x| absf(*x) <= 1.0) && s.iter().any(|x| *x > 0.7) && s.iter().any(|x| *x < -0.4));
     }
 }

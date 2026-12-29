@@ -201,6 +201,12 @@ final class Core {
     /** out = {contentAlpha, contentScale, cardParallax, scrimFade, controlsAlpha}. */
     static native void nativeSwipeChoreography(float progress, float[] out);
 
+    /**
+     * The fingerprint glow t seconds in: out = {haloAlpha, haloReach, coreAlpha, spread, lipAlpha,
+     * lipLength, shake}. Returns 0 once it is over.
+     */
+    static native int nativeGlow(int rejected, float t, float[] out);
+
     /** See lock.rs for the array layouts. */
     static native float nativeLayoutCards(float[] in, int apps, float p, float scroll,
             float restBottom, float listTop, float cardH, float gap, float peek, float header, float[] out);

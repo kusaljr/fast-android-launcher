@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- No window-content access. The only event type (window state changed) is used purely as a
-     trigger to re-check the lock state and re-pick the status bar glyph colour. -->
+     trigger to re-check the lock state and re-pick the status bar glyph colour, and to notice
+     One UI's fingerprint message over the Lock Screen. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/a11y_desc"
     android:accessibilityEventTypes="typeWindowStateChanged"

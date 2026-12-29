@@ -189,6 +189,10 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private boolean mDraggingCardHoriz = false;
     private VelocityTracker mVelocity;
 
+    /** Seconds into the padlock's shake, or -1. */
+    private float mRejectT = -1f;
+    private final float[] mGlow = new float[7];
+
     // Choreographer
     private boolean mAnimating = false;
     private long mLastFrameNs = 0L;
@@ -660,6 +664,12 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         startAnimation();
     }
 
+    /** The finger was not recognised: the padlock shakes its head. */
+    void reject() {
+        mRejectT = 0f;
+        startAnimation();
+    }
+
     /** About to be uncovered by the Camera: stay off the wallpaper until {@link #enter}. */
     void prepareEntrance() {
         mEntering = false;
@@ -686,6 +696,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     /** Back to the resting layout with no animation, for when we are off screen. */
     void snapToRest() {
         stopAnimation();
+        mRejectT = -1f;
         mEntering = false;
         mEntrance[0] = 1f;
         mEntrance[1] = 0f;
@@ -862,7 +873,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         int heroSave = canvas.save();
         canvas.translate(0f, heroY);
         canvas.scale(contentScale, contentScale, mWidth * 0.5f, mClockTop);
-        drawPadlock(canvas, mWidth * 0.5f, mLockCenterY, dragProgress, Math.round(255f * contentAlpha));
+        drawPadlock(canvas, mWidth * 0.5f + (mRejectT >= 0f ? mGlow[6] * dp(9f) : 0f), mLockCenterY, dragProgress, Math.round(255f * contentAlpha));
 
         // Dual-pass crisp shadow (zero Skia blur cache -> steady 90 Hz during scale!)
         mDatePaint.setColor(Color.argb(Math.round(72f * contentAlpha), 0, 0, 0));
@@ -1614,6 +1625,12 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
                 mUnlockSpring[0] = mUnlockTarget;
                 mUnlockSpring[1] = 0f;
             }
+        }
+
+        if (mRejectT >= 0f) {
+            mRejectT += dt;
+            if (Core.nativeGlow(1, mRejectT, mGlow) != 0) keepRunning = true;
+            else mRejectT = -1f;
         }
 
         // Torch button press spring

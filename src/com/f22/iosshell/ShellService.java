@@ -7,7 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -62,7 +64,8 @@ import java.util.Locale;
  * press, and the global Recents action is offered to accessibility services alone (recents()).
  *
  * The service cannot read window content. Its single event type (window state changed) is only a
- * trigger to re-check the lock state and to re-pick the status bar glyph colour.
+ * trigger to re-check the lock state and to re-pick the status bar glyph colour, and on the Lock
+ * Screen tells how a finger on the sensor fared (fingerprint()).
  */
 public final class ShellService extends AccessibilityService {
     static ShellService inst;
@@ -388,6 +391,7 @@ public final class ShellService extends AccessibilityService {
         CharSequence raw = e == null ? null : e.getPackageName();
         if (raw == null || raw.length() == 0) return;
         String pkg = raw.toString();
+        if (pkg.equals(SYSTEM_UI) && LockController.covering()) fingerprint(e);
         if (ignoreTintPkg(pkg)) return;
         // Our own focusable sheet also announces itself: it is not an app coming to the front.
         if (!pkg.equals(frontPkg) && !(sheetOn && pkg.equals(getPackageName()))) {
@@ -409,6 +413,48 @@ public final class ShellService extends AccessibilityService {
         main.postDelayed(sample, 900);
     }
 
+    private static final String SYSTEM_UI = "com.android.systemui";
+
+    /**
+     * What the side key's sensor thought of the finger. No API tells apps, but while something of ours
+     * covers the keyguard One UI says it in a small pill of its own, and a window appearing is announced
+     * to us with the words in it. They are compared to the originals in One UI's own resources, so this
+     * works in every language. The pill stays up for three seconds and only changes its text for another
+     * finger, which is not announced: a second miss within that time passes unseen here.
+     */
+    private void fingerprint(AccessibilityEvent e) {
+        if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || e.getText().size() != 1) return;
+        String said = String.valueOf(e.getText().get(0));
+        Resources ui, fw = Resources.getSystem();
+        try {
+            ui = createPackageContext(SYSTEM_UI, 0).getResources();
+        } catch (PackageManager.NameNotFoundException x) {
+            return;
+        }
+        if (says(ui, SYSTEM_UI, "kg_background_auth_fingerprint_unlock_succeeded_text", said)) {
+            EdgeGlow.recognised();
+            return;
+        }
+        boolean no = says(ui, SYSTEM_UI, "kg_fingerprint_no_match", said);
+        for (int i = 0; !no && i < MISSES.length; i++) {
+            no = says(ui, SYSTEM_UI, "kg_fingerprint_acquired_" + MISSES[i], said)
+                    || says(fw, "android", "fingerprint_acquired_" + MISSES[i], said)
+                    || says(fw, "android", "sem_fingerprint_acquired_" + MISSES[i], said);
+        }
+        if (!no) return;
+        // One UI has already played its own rejection haptic.
+        EdgeGlow.play(true, -1);
+        LockActivity.reject();
+    }
+
+    private static final String[] MISSES = {"partial", "insufficient", "too_fast", "too_slow", "light",
+            "too_wet", "image_dirty", "imager_dirty"};
+
+    private static boolean says(Resources r, String pkg, String name, String said) {
+        int id = r.getIdentifier(name, "string", pkg);
+        return id != 0 && said.contentEquals(r.getText(id));
+    }
+
     @Override
     public void onInterrupt() {
     }
@@ -417,6 +463,7 @@ public final class ShellService extends AccessibilityService {
         main.removeCallbacks(lockPoll);
         main.removeCallbacks(trim);
         Island.destroy();
+        EdgeGlow.stop();
         setBar(false);
         detachSheet();
         detachStrips();
@@ -524,7 +571,8 @@ public final class ShellService extends AccessibilityService {
         // The Home Screen, Lock Screen and settings screen share this process and its GL context:
         // never pull it from under one that is on screen. Whichever is showing calls gpuIdle()
         // again when it stops, so there is nothing to poll for.
-        if (sheetOn || HomeActivity.shown || LockActivity.showing || SettingsActivity.shown || AppAct.shown > 0) return;
+        if (sheetOn || HomeActivity.shown || LockActivity.showing || SettingsActivity.shown || AppAct.shown > 0
+                || EdgeGlow.on()) return;
         try {
             // Hidden, but on the "max-target-P" list, which is why the manifest targets API 28.
             Class<?> g = Class.forName("android.view.WindowManagerGlobal");
