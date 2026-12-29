@@ -27,6 +27,7 @@ extern "C" {
     fn pthread_create(t: *mut usize, attr: *const c_void, f: extern "C" fn(*mut c_void) -> *mut c_void, arg: *mut c_void) -> i32;
     fn pthread_join(t: usize, ret: *mut *mut c_void) -> i32;
     fn sysconf(name: i32) -> isize;
+    fn clock_gettime(clock: i32, ts: *mut [i64; 2]) -> i32;
 }
 
 /// A zeroed heap array.
@@ -153,6 +154,28 @@ fn rnd8(v: f32) -> u8 {
 /// Stage of the running finish, 0..100, for the ring around the shutter button.
 pub(crate) static PROGRESS: AtomicI32 = AtomicI32::new(0);
 
+/// Milliseconds the last finish spent in each stage, for the log: merge, luma NR, chroma NR,
+/// portrait, tone, sharpen, output; then inside an HDR+ merge: align, weights, pyramid, half,
+/// full.
+pub(crate) static STAGE: [AtomicI32; 12] = [
+    AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0),
+    AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0),
+];
+
+fn now_ms() -> i64 {
+    let mut ts = [0i64; 2];
+    // CLOCK_MONOTONIC
+    unsafe { clock_gettime(if cfg!(target_os = "android") { 1 } else { 6 }, &mut ts) };
+    ts[0] * 1000 + ts[1] / 1_000_000
+}
+
+/// Books the time since `*t` to stage `i` and restarts the clock.
+fn lap(t: &mut i64, i: usize) {
+    let n = now_ms();
+    STAGE[i].store((n - *t) as i32, Relaxed);
+    *t = n;
+}
+
 // ───────────────────────────── frames ─────────────────────────────
 
 /// Planar YUV 4:2:0, even dimensions, chroma at half size, full range BT.601 (JFIF).
@@ -226,6 +249,139 @@ fn rgba(px: &mut [u8], y: u8, u: u8, v: u8) {
     px[1] = cl8(y - ((88 * cu + 183 * cv + 128) >> 8));
     px[2] = cl8(y + ((454 * cu + 128) >> 8));
     px[3] = 255;
+}
+
+/// Builds a planar YUV frame from an RGBA_8888 image (a decoded JPEG, for the ultrawide whose HAL
+/// gives an app no usable YUV stream), full-range BT.601, chroma 2x2-averaged: the inverse of `rgba`.
+pub(crate) fn from_rgba(px: &[u8], w: usize, h: usize, stride: usize) -> Option<Frame> {
+    let (w, h) = (w & !1, h & !1);
+    if w < 2 || h < 2 || stride < w * 4 || px.len() < stride * h {
+        return None;
+    }
+    let (hw, hh) = (w / 2, h / 2);
+    let mut f = Frame::new(w, h);
+    let (oy, ou, ov) = (W::of(&mut f.y), W::of(&mut f.u), W::of(&mut f.v));
+    par(hh, 0, &|y0, y1| {
+        for by in y0..y1 {
+            let dy = unsafe { oy.sl(2 * by * w, 2 * w) };
+            let (du, dv) = unsafe { (ou.sl(by * hw, hw), ov.sl(by * hw, hw)) };
+            let (r0, r1) = (&px[2 * by * stride..][..w * 4], &px[(2 * by + 1) * stride..][..w * 4]);
+            for bx in 0..hw {
+                let (mut su, mut sv) = (0i32, 0i32);
+                for (q, row) in [r0, r1].iter().enumerate() {
+                    for e in 0..2 {
+                        let o = (2 * bx + e) * 4;
+                        let (r, g, b) = (row[o] as i32, row[o + 1] as i32, row[o + 2] as i32);
+                        dy[q * w + 2 * bx + e] = ((77 * r + 150 * g + 29 * b) >> 8).clamp(0, 255) as u8;
+                        su += (-43 * r - 85 * g + 128 * b) >> 8;
+                        sv += (128 * r - 107 * g - 21 * b) >> 8;
+                    }
+                }
+                du[bx] = (128 + ((su + 2) >> 2)).clamp(0, 255) as u8;
+                dv[bx] = (128 + ((sv + 2) >> 2)).clamp(0, 255) as u8;
+            }
+        }
+    });
+    Some(f)
+}
+
+/// Writes the frame as NV21 (the Y plane, then V and U interleaved), turned `rot` degrees
+/// clockwise and then mirrored: what YuvImage compresses to JPEG without a trip through RGB.
+pub(crate) fn to_nv21(f: &Frame, rot: i32, mirror: bool, out: &mut [u8]) -> bool {
+    let (w, h, cw, chh) = (f.w, f.h, f.w / 2, f.h / 2);
+    let (ow, oh) = if rot == 90 || rot == 270 { (h, w) } else { (w, h) };
+    if out.len() < ow * oh * 3 / 2 {
+        return false;
+    }
+    let (ylen, o) = (ow * oh, W::of(out));
+    if ow == w {
+        let flip = (rot == 180) != mirror;
+        par(oh, 0, &|y0, y1| {
+            for oy in y0..y1 {
+                let sy = if rot == 180 { h - 1 - oy } else { oy };
+                let (d, s) = (unsafe { o.sl(oy * w, w) }, &f.y[sy * w..][..w]);
+                if flip {
+                    for (a, b) in d.iter_mut().zip(s.iter().rev()) {
+                        *a = *b;
+                    }
+                } else {
+                    d.copy_from_slice(s);
+                }
+            }
+            for oy in y0 / 2..y1.div_ceil(2).min(chh) {
+                if oy * 2 < y0 {
+                    continue;
+                }
+                let sy = if rot == 180 { chh - 1 - oy } else { oy };
+                let d = unsafe { o.sl(ylen + oy * w, w) };
+                let (ur, vr) = (&f.u[sy * cw..][..cw], &f.v[sy * cw..][..cw]);
+                for ox in 0..cw {
+                    let sx = if flip { cw - 1 - ox } else { ox };
+                    d[2 * ox] = vr[sx];
+                    d[2 * ox + 1] = ur[sx];
+                }
+            }
+        });
+    } else {
+        // An output row is a source column: walk the source row by row and scatter into a band
+        // of output rows small enough to stay in cache.
+        let back = (rot == 90) != mirror;
+        par(oh, 32, &|y0, y1| {
+            let band = unsafe { o.sl(y0 * ow, (y1 - y0) * ow) };
+            for sy in 0..h {
+                let ox = if back { h - 1 - sy } else { sy };
+                let yr = &f.y[sy * w..][..w];
+                for oy in y0..y1 {
+                    band[(oy - y0) * ow + ox] = yr[if rot == 90 { oy } else { w - 1 - oy }];
+                }
+            }
+        });
+        par(cw, 16, &|y0, y1| {
+            let band = unsafe { o.sl(ylen + y0 * ow, (y1 - y0) * ow) };
+            for sy in 0..chh {
+                let ox = if back { chh - 1 - sy } else { sy };
+                let (ur, vr) = (&f.u[sy * cw..][..cw], &f.v[sy * cw..][..cw]);
+                for oy in y0..y1 {
+                    let sx = if rot == 90 { oy } else { cw - 1 - oy };
+                    let at = (oy - y0) * ow + 2 * ox;
+                    band[at] = vr[sx];
+                    band[at + 1] = ur[sx];
+                }
+            }
+        });
+    }
+    true
+}
+
+/// The frame shrunk to `tw` x `th` (both even) by averaging a few samples of each block: the
+/// thumbnail, before any pixel has been compressed.
+pub(crate) fn shrink(f: &Frame, tw: usize, th: usize) -> Frame {
+    let mut t = Frame::new(tw, th);
+    let (w, h, cw, chh) = (f.w, f.h, f.w / 2, f.h / 2);
+    for y in 0..th {
+        let (ya, yb) = (y * h / th, ((y + 1) * h / th).max(y * h / th + 1));
+        for x in 0..tw {
+            let (xa, xb) = (x * w / tw, ((x + 1) * w / tw).max(x * w / tw + 1));
+            let (sx, sy) = (((xb - xa) / 4).max(1), ((yb - ya) / 4).max(1));
+            let (mut s, mut n) = (0u32, 0u32);
+            for yy in (ya..yb).step_by(sy) {
+                for xx in (xa..xb).step_by(sx) {
+                    s += f.y[yy * w + xx] as u32;
+                    n += 1;
+                }
+            }
+            t.y[y * tw + x] = ((s + n / 2) / n) as u8;
+        }
+    }
+    for y in 0..th / 2 {
+        let sy = ((2 * y + 1) * chh / th).min(chh - 1);
+        for x in 0..tw / 2 {
+            let sx = ((2 * x + 1) * cw / tw).min(cw - 1);
+            t.u[y * (tw / 2) + x] = f.u[sy * cw + sx];
+            t.v[y * (tw / 2) + x] = f.v[sy * cw + sx];
+        }
+    }
+    t
 }
 
 /// Writes the frame as RGBA_8888, turned `rot` degrees clockwise (0/90/180/270) and then
@@ -308,29 +464,33 @@ fn bilerp_row(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize, y: usize, 
 
 /// Box mean of radius `r` in place, edges renormalised. `t` is scratch of the same size.
 fn boxf(s: &mut [f32], t: &mut [f32], w: usize, h: usize, r: usize) {
-    let pass = |a: &[f32], b: &mut [f32], n: usize, st: usize, lines: usize, ls: usize| {
-        for l in 0..lines {
-            let o = l * ls;
-            let (mut acc, mut cnt) = (0f32, 0f32);
-            for i in 0..=r.min(n - 1) {
-                acc += a[o + i * st];
-                cnt += 1.0;
-            }
-            for i in 0..n {
-                b[o + i * st] = acc / cnt;
-                if i + r + 1 < n {
-                    acc += a[o + (i + r + 1) * st];
+    // Lines are independent, so both passes fan out: rows first, then columns.
+    let pass = |a: &[f32], b: W<f32>, n: usize, st: usize, lines: usize, ls: usize| {
+        par(lines, 0, &|l0, l1| {
+            for l in l0..l1 {
+                let o = l * ls;
+                let b = unsafe { b.sl(o, (n - 1) * st + 1) };
+                let (mut acc, mut cnt) = (0f32, 0f32);
+                for i in 0..=r.min(n - 1) {
+                    acc += a[o + i * st];
                     cnt += 1.0;
                 }
-                if i >= r {
-                    acc -= a[o + (i - r) * st];
-                    cnt -= 1.0;
+                for i in 0..n {
+                    b[i * st] = acc / cnt;
+                    if i + r + 1 < n {
+                        acc += a[o + (i + r + 1) * st];
+                        cnt += 1.0;
+                    }
+                    if i >= r {
+                        acc -= a[o + (i - r) * st];
+                        cnt -= 1.0;
+                    }
                 }
             }
-        }
+        });
     };
-    pass(s, t, w, 1, h, w);
-    pass(t, s, h, w, w, 1);
+    pass(s, W::of(t), w, 1, h, w);
+    pass(t, W::of(s), h, w, w, 1);
 }
 
 /// He's guided filter: `p` smoothed, but keeping the edges of the guide `i`. Both 0..1.
@@ -621,16 +781,29 @@ pub(crate) struct Stack {
 
 pub(crate) fn stack_begin(r: Frame) -> Stack {
     let (n, c) = (r.w * r.h, r.w * r.h / 4);
+    let mut t = now_ms();
     let mut s = Stack { rp: pyr(&r.y, r.w, r.h), sy: Buf::new(n), su: Buf::new(c), sv: Buf::new(c), wy: Buf::new(n), wc: Buf::new(c), n: 1, r };
-    for i in 0..n {
-        s.sy[i] = s.r.y[i] as u16 * WMAX;
-        s.wy[i] = WMAX as u8;
+    let (w, h) = (s.r.w, s.r.h);
+    let (sy, su, sv, wy, wc, r) = (W::of(&mut s.sy), W::of(&mut s.su), W::of(&mut s.sv), W::of(&mut s.wy), W::of(&mut s.wc), &s.r);
+    par(h / 2, 0, &|y0, y1| {
+        let (a, b) = (2 * y0 * w, 2 * y1 * w);
+        let (dy, dw) = unsafe { (sy.sl(a, b - a), wy.sl(a, b - a)) };
+        for (o, v) in dy.iter_mut().zip(&r.y[a..b]) {
+            *o = *v as u16 * WMAX;
+        }
+        dw.fill(WMAX as u8);
+        let (a, b) = (y0 * (w / 2), y1 * (w / 2));
+        let (du, dv, dc) = unsafe { (su.sl(a, b - a), sv.sl(a, b - a), wc.sl(a, b - a)) };
+        for i in 0..b - a {
+            du[i] = r.u[a + i] as u16 * WMAX;
+            dv[i] = r.v[a + i] as u16 * WMAX;
+        }
+        dc.fill(WMAX as u8);
+    });
+    for k in 8..12 {
+        STAGE[k].store(0, Relaxed);
     }
-    for i in 0..c {
-        s.su[i] = s.r.u[i] as u16 * WMAX;
-        s.sv[i] = s.r.v[i] as u16 * WMAX;
-        s.wc[i] = WMAX as u8;
-    }
+    lap(&mut t, 7);
     s
 }
 
@@ -648,7 +821,11 @@ pub(crate) fn stack_add(s: &mut Stack, a: &Frame) -> bool {
     if a.w != w || a.h != h || s.n >= STACK_MAX {
         return false;
     }
-    let fld = align(&s.r.y, &s.rp, &a.y, &pyr(&a.y, w, h), w, h);
+    let t0 = now_ms();
+    let ap = pyr(&a.y, w, h);
+    let t1 = now_ms();
+    let fld = align(&s.r.y, &s.rp, &a.y, &ap, w, h);
+    let t2 = now_ms();
     let sf = fld.m0 / 0.8;
     let (blo, bhi) = (1.4 * fld.m0 + 2.0, 2.4 * fld.m0 + 5.0);
     let (mut ly, mut lc) = ([0u16; 256], [0u16; 256]);
@@ -713,21 +890,34 @@ pub(crate) fn stack_add(s: &mut Stack, a: &Frame) -> bool {
             }
         }
     });
+    // For the log, summed over the frames: pyramid, alignment, accumulation.
+    STAGE[8].fetch_add((t1 - t0) as i32, Relaxed);
+    STAGE[9].fetch_add((t2 - t1) as i32, Relaxed);
+    STAGE[10].fetch_add((now_ms() - t2) as i32, Relaxed);
     s.n += 1;
     true
 }
 
 /// The stacked picture: every sum divided by its weight, written back over the reference.
 pub(crate) fn stack_resolve(mut s: Stack) -> Frame {
-    for i in 0..s.sy.len() {
-        let w = s.wy[i] as u32;
-        s.r.y[i] = ((s.sy[i] as u32 + w / 2) / w) as u8;
-    }
-    for i in 0..s.su.len() {
-        let w = s.wc[i] as u32;
-        s.r.u[i] = ((s.su[i] as u32 + w / 2) / w) as u8;
-        s.r.v[i] = ((s.sv[i] as u32 + w / 2) / w) as u8;
-    }
+    let (w, h) = (s.r.w, s.r.h);
+    let (oy, ou, ov) = (W::of(&mut s.r.y), W::of(&mut s.r.u), W::of(&mut s.r.v));
+    let (sy, su, sv, wy, wc) = (&s.sy, &s.su, &s.sv, &s.wy, &s.wc);
+    // Rounded divides in float (the sums fit its mantissa), so the loops vectorise.
+    par(h / 2, 0, &|y0, y1| {
+        let (a, b) = (2 * y0 * w, 2 * y1 * w);
+        let d = unsafe { oy.sl(a, b - a) };
+        for i in 0..b - a {
+            d[i] = (sy[a + i] as f32 / wy[a + i] as f32 + 0.5) as i32 as u8;
+        }
+        let (a, b) = (y0 * (w / 2), y1 * (w / 2));
+        let (du, dv) = unsafe { (ou.sl(a, b - a), ov.sl(a, b - a)) };
+        for i in 0..b - a {
+            let r = 1.0 / wc[a + i] as f32;
+            du[i] = (su[a + i] as f32 * r + 0.5) as i32 as u8;
+            dv[i] = (sv[a + i] as f32 * r + 0.5) as i32 as u8;
+        }
+    });
     s.r
 }
 
@@ -844,10 +1034,24 @@ fn up_row<T: Px>(src: &[T], sw: usize, sh: usize, y: usize, out: &mut [f32], tmp
     for x in 0..sw {
         tmp[x] = 0.75 * a[x].f() + 0.25 * b[x].f();
     }
-    for (x, o) in out.iter_mut().enumerate() {
+    // Interior output pairs (2x, 2x + 1) come from tmp[x - 1], tmp[x], tmp[x + 1]: a straight
+    // run; the two ends and any odd tail take the general form.
+    let ow = out.len();
+    let edge = |x: usize| {
         let sx = (x / 2).min(sw - 1);
         let ox = if x & 1 == 1 { (sx + 1).min(sw - 1) } else { sx.saturating_sub(1) };
-        *o = 0.75 * tmp[sx] + 0.25 * tmp[ox];
+        0.75 * tmp[sx] + 0.25 * tmp[ox]
+    };
+    let n = (ow / 2).min(sw).saturating_sub(1);
+    if n > 1 {
+        let (l, c, r) = (&tmp[..n - 1], &tmp[1..n], &tmp[2..n + 1]);
+        for (i, o) in out[2..2 * n].chunks_exact_mut(2).enumerate() {
+            o[0] = 0.75 * c[i] + 0.25 * l[i];
+            o[1] = 0.75 * c[i] + 0.25 * r[i];
+        }
+    }
+    for x in (0..2.min(ow)).chain((2 * n.max(1)).min(ow)..ow) {
+        out[x] = edge(x);
     }
 }
 
@@ -867,6 +1071,7 @@ fn hdr_fuse(f: &mut [Frame], lut: &[[u8; 256]], inv: &[[u8; 256]]) {
     let mut gi: [[Fp; LEVELS]; 3] = [const { [const { Fp::nil() }; LEVELS] }; 3];
     let mut gw: [[Fp; LEVELS]; 3] = [const { [const { Fp::nil() }; LEVELS] }; 3];
     let mut q0 = Plane::nil();
+    let mut t0 = now_ms();
     let mut ex = [0f32; 256];
     for (i, e) in ex.iter_mut().enumerate() {
         let d = i as f32 / 255.0 - 0.5;
@@ -882,46 +1087,72 @@ fn hdr_fuse(f: &mut [Frame], lut: &[[u8; 256]], inv: &[[u8; 256]]) {
         // mover with it.
         let mut ok = Buf::<f32>::new(qw * qh);
         if k > 0 {
-            let mut t = Buf::<f32>::new(qw * qh);
-            for j in 0..qw * qh {
-                t[j] = clampf((30.0 - lut[k][q.d[j] as usize].abs_diff(q0.d[j]) as f32) / 18.0, 0.0, 1.0);
-            }
-            for y in 0..qh {
-                for x in 0..qw {
-                    ok[y * qw + x] = (x.saturating_sub(2)..(x + 3).min(qw)).map(|c| t[y * qw + c]).fold(1.0, minf);
+            let (oko, qd, q0d, l) = (W::of(&mut ok), &q.d, &q0.d, &lut[k]);
+            par(qh, 0, &|y0, y1| {
+                let mut row = [Buf::<f32>::new(qw), Buf::<f32>::new(qw), Buf::<f32>::new(qw), Buf::<f32>::new(qw), Buf::<f32>::new(qw)];
+                let mut raw = Buf::<f32>::new(qw);
+                let hmin = |y: usize, raw: &mut [f32], out: &mut [f32]| {
+                    for x in 0..qw {
+                        raw[x] = clampf((30.0 - l[qd[y * qw + x] as usize].abs_diff(q0d[y * qw + x]) as f32) / 18.0, 0.0, 1.0);
+                    }
+                    for x in 0..qw {
+                        let mut m = raw[x];
+                        for c in x.saturating_sub(2)..(x + 3).min(qw) {
+                            m = minf(m, raw[c]);
+                        }
+                        out[x] = m;
+                    }
+                };
+                for y in y0..y1 {
+                    // Five rows of horizontal minima around y, recomputed at a band's start and
+                    // rolled forward after it.
+                    let (ra, rb) = (y.saturating_sub(2), (y + 2).min(qh - 1));
+                    if y == y0 {
+                        for r in ra..=rb {
+                            hmin(r, &mut raw, &mut row[r % 5]);
+                        }
+                    } else if y + 2 < qh {
+                        hmin(y + 2, &mut raw, &mut row[(y + 2) % 5]);
+                    }
+                    let d = unsafe { oko.sl(y * qw, qw) };
+                    d.fill(1.0);
+                    for r in ra..=rb {
+                        let s = &row[r % 5];
+                        for x in 0..qw {
+                            d[x] = minf(d[x], s[x]);
+                        }
+                    }
                 }
-            }
-            t.copy_from_slice(&ok);
-            for y in 0..qh {
-                for x in 0..qw {
-                    ok[y * qw + x] = (y.saturating_sub(2)..(y + 3).min(qh)).map(|r| t[r * qw + x]).fold(1.0, minf);
-                }
-            }
+            });
         }
-        for y in 0..qh {
+        let (io, wo, fk, okr, q0r, qd) = (W::of(&mut i.d), W::of(&mut wt.d), &f[k], &ok, &q0, &q.d);
+        par(qh, 0, &|y0, y1| {
+          for y in y0..y1 {
             let (ya, yb) = (y.saturating_sub(1), (y + 1).min(qh - 1));
+            let (id, wd) = unsafe { (io.sl(y * qw, qw), wo.sl(y * qw, qw)) };
             for x in 0..qw {
                 let (xa, xb) = (x.saturating_sub(1), (x + 1).min(qw - 1));
-                let l = q.d[y * qw + x] as i32;
-                let lap = (4 * l - q.d[y * qw + xa] as i32 - q.d[y * qw + xb] as i32 - q.d[ya * qw + x] as i32 - q.d[yb * qw + x] as i32).abs();
+                let l = qd[y * qw + x] as i32;
+                let lap = (4 * l - qd[y * qw + xa] as i32 - qd[y * qw + xb] as i32 - qd[ya * qw + x] as i32 - qd[yb * qw + x] as i32).abs();
                 let c = (2 * y).min(hh - 1) * hw + (2 * x).min(hw - 1);
-                let sat = (f[k].u[c] as i32 - 128).abs() + (f[k].v[c] as i32 - 128).abs();
+                let sat = (fk.u[c] as i32 - 128).abs() + (fk.v[c] as i32 - 128).abs();
                 let mut g = ex[l as usize] * (0.2 + lap.min(64) as f32 / 64.0) * (0.5 + sat.min(96) as f32 / 96.0);
                 let mut v = l as f32;
                 if k > 0 {
                     // There the frame gets no say, and its coarse content is swapped for the
                     // reference's (in this frame's exposure) so that the pyramid cannot carry
                     // the ghost in from the levels below.
-                    let ok = ok[y * qw + x];
+                    let ok = okr[y * qw + x];
                     g *= ok;
-                    v = ok * v + (1.0 - ok) * inv[k][q0.d[y * qw + x] as usize] as f32;
+                    v = ok * v + (1.0 - ok) * inv[k][q0r.d[y * qw + x] as usize] as f32;
                 } else {
                     g += 1e-4;
                 }
-                i.d[y * qw + x] = v;
-                wt.d[y * qw + x] = g;
+                id[x] = v;
+                wd[x] = g;
             }
-        }
+          }
+        });
         let mut t = Buf::<f32>::new(qw * qh);
         boxf(&mut wt.d, &mut t, qw, qh, 1);
         if k == 0 {
@@ -930,6 +1161,7 @@ fn hdr_fuse(f: &mut [Frame], lut: &[[u8; 256]], inv: &[[u8; 256]]) {
         gi[k][0] = i;
         gw[k][0] = wt;
     }
+    lap(&mut t0, 8);
     let (qw, qh) = (gi[0][0].w, gi[0][0].h);
     for i in 0..qw * qh {
         let s = (0..n).map(|k| gw[k][0].d[i]).sum::<f32>();
@@ -968,6 +1200,7 @@ fn hdr_fuse(f: &mut [Frame], lut: &[[u8; 256]], inv: &[[u8; 256]]) {
         }
         res = nx;
     }
+    lap(&mut t0, 9);
     // Half size: the quarter-size weights and Gaussians, upsampled on the fly.
     let mut oh = Plane::new(hw, hh);
     let mut wh = [Plane::new(hw, hh), Plane::new(hw, hh), Plane::new(hw, hh)];
@@ -993,18 +1226,27 @@ fn hdr_fuse(f: &mut [Frame], lut: &[[u8; 256]], inv: &[[u8; 256]]) {
         }
     });
     PROGRESS.store(55, Relaxed);
+    lap(&mut t0, 10);
     // Full size, in place over the reference: row y only ever reads row y of the frames.
     let fy: [W<u8>; 3] = core::array::from_fn(|k| W::of(&mut f[k.min(n - 1)].y));
     let (wh, oh) = (&wh, &oh);
     par(h, 0, &|y0, y1| {
-        let (mut acc, mut up, mut tmp) = (Buf::<f32>::new(w), Buf::<f32>::new(w), Buf::<f32>::new(hw));
+        let (mut acc, mut up, mut tmp, mut wf) = (Buf::<f32>::new(w), Buf::<f32>::new(w), Buf::<f32>::new(hw), Buf::<f32>::new(w));
         for y in y0..y1 {
             up_row(&oh.d, hw, hh, y, &mut acc, &mut tmp);
             for k in 0..n {
                 up_row(&p1r[k].d, hw, hh, y, &mut up, &mut tmp);
                 let (g, wt) = (unsafe { fy[k].sl(y * w, w) }, &wh[k].d[(y / 2) * hw..][..hw]);
+                // The half-size weights spread to a full row first, so the sum below is a
+                // straight run the compiler can vectorise.
+                for (o, v) in wf.chunks_exact_mut(2).zip(wt) {
+                    let f = *v as f32 * (1.0 / 255.0);
+                    o[0] = f;
+                    o[1] = f;
+                }
+                let (acc, up, wf, g) = (&mut acc[..w], &up[..w], &wf[..w], &g[..w]);
                 for x in 0..w {
-                    acc[x] += wt[x / 2] as f32 * (1.0 / 255.0) * (g[x] as f32 - up[x]);
+                    acc[x] += wf[x] * (g[x] as f32 - up[x]);
                 }
             }
             let d = unsafe { fy[0].sl(y * w, w) };
@@ -1015,18 +1257,26 @@ fn hdr_fuse(f: &mut [Frame], lut: &[[u8; 256]], inv: &[[u8; 256]]) {
     });
     // Chroma with the same weights, its strength following the fused luma so colour neither
     // washes out where shadows were lifted nor burns where highlights came down.
-    for i in 0..hw * hh {
-        let (mut ys, mut us, mut vs) = (0f32, 0f32, 0f32);
-        for k in 0..n {
-            let g = wh[k].d[i] as f32;
-            ys += g * p1[k].d[i] as f32;
-            us += g * (f[k].u[i] as f32 - 128.0);
-            vs += g * (f[k].v[i] as f32 - 128.0);
+    let fu: [W<u8>; 3] = core::array::from_fn(|k| W::of(&mut f[k.min(n - 1)].u));
+    let fv: [W<u8>; 3] = core::array::from_fn(|k| W::of(&mut f[k.min(n - 1)].v));
+    par(hh, 0, &|y0, y1| {
+        // Row y of the reference's chroma is read before it is written, and only by this band.
+        for i in y0 * hw..y1 * hw {
+            let (mut ys, mut us, mut vs) = (0f32, 0f32, 0f32);
+            for k in 0..n {
+                let g = wh[k].d[i] as f32;
+                ys += g * p1r[k].d[i] as f32;
+                let (pu, pv) = unsafe { (fu[k].sl(i, 1), fv[k].sl(i, 1)) };
+                us += g * (pu[0] as f32 - 128.0);
+                vs += g * (pv[0] as f32 - 128.0);
+            }
+            let r = clampf(1.0 + 0.8 * (oh.d[i] as f32 * 255.0 / maxf(ys, 255.0) - 1.0), 0.6, 1.8) / 255.0;
+            let (pu, pv) = unsafe { (fu[0].sl(i, 1), fv[0].sl(i, 1)) };
+            pu[0] = rnd8(128.0 + us * r);
+            pv[0] = rnd8(128.0 + vs * r);
         }
-        let r = clampf(1.0 + 0.8 * (oh.d[i] as f32 * 255.0 / maxf(ys, 255.0) - 1.0), 0.6, 1.8) / 255.0;
-        f[0].u[i] = rnd8(128.0 + us * r);
-        f[0].v[i] = rnd8(128.0 + vs * r);
-    }
+    });
+    lap(&mut t0, 11);
 }
 
 /// Aligns a stored EV bracket to its first frame and fuses it into that frame.
@@ -1035,17 +1285,23 @@ fn hdr(fr: &mut [Frame]) {
     let (w, h) = (fr[0].w, fr[0].h);
     let (mut lut, mut inv) = ([[0u8; 256]; 3], [[0u8; 256]; 3]);
     let rp = pyr(&fr[0].y, w, h);
+    let mut t = now_ms();
     for k in 1..n {
         lut[k] = match_lut(&fr[k], &fr[0]);
         inv[k] = match_lut(&fr[0], &fr[k]);
         let mut m = Buf::<u8>::new(w * h);
-        for i in 0..w * h {
-            m[i] = lut[k][fr[k].y[i] as usize];
-        }
+        let (mo, src, l) = (W::of(&mut m), &fr[k].y, &lut[k]);
+        par(h, 0, &|y0, y1| {
+            let d = unsafe { mo.sl(y0 * w, (y1 - y0) * w) };
+            for (o, v) in d.iter_mut().zip(&src[y0 * w..y1 * w]) {
+                *o = l[*v as usize];
+            }
+        });
         let fld = align(&fr[0].y, &rp, &m, &pyr(&m, w, h), w, h);
         fr[k] = warp(&fr[k], &fld);
         PROGRESS.store(10 + 12 * k as i32, Relaxed);
     }
+    lap(&mut t, 7);
     hdr_fuse(&mut fr[..n], &lut, &inv);
 }
 
@@ -1074,8 +1330,23 @@ fn sigma_filter(src: &[u8], w: usize, h: usize, step: usize, t: i32, dst: &mut [
             for x in 0..lo {
                 d[x] = px(x, x.saturating_sub(step), (x + step).min(w - 1));
             }
-            for x in lo..hi {
-                d[x] = px(x, x - step, x + step);
+            // The interior, written over equal-length slices with the division in float: no
+            // bounds checks and no integer divide, so it compiles to NEON.
+            let n = hi - lo;
+            let (a0, a1, a2) = (&r0[lo - step..][..n], &r0[lo..][..n], &r0[lo + step..][..n]);
+            let (b0, b1, b2) = (&r1[lo - step..][..n], &r1[lo..][..n], &r1[lo + step..][..n]);
+            let (c0, c1, c2) = (&r2[lo - step..][..n], &r2[lo..][..n], &r2[lo + step..][..n]);
+            let dd = &mut d[lo..hi];
+            for i in 0..n {
+                let c = b1[i] as i32;
+                let (mut s, mut ws) = (c * t, t);
+                for v in [a0[i], a1[i], a2[i], b0[i], b2[i], c0[i], c1[i], c2[i]] {
+                    let v = v as i32;
+                    let g = (t - (v - c).abs()).max(0);
+                    s += g * v;
+                    ws += g;
+                }
+                dd[i] = ((s + ws / 2) as f32 / ws as f32) as i32 as u8;
             }
             for x in hi..w {
                 d[x] = px(x, x.saturating_sub(step), (x + step).min(w - 1));
@@ -1109,7 +1380,7 @@ fn chroma_nr(f: &mut Frame, tc: f32, passes: usize) {
             for y in y0..y1 {
                 let (du, dv) = unsafe { (ou.sl(y * cw, cw), ov.sl(y * cw, cw)) };
                 let ys = [y.saturating_sub(st) * cw, y * cw, (y + st).min(ch - 1) * cw];
-                for x in 0..cw {
+                let px = |x: usize, du: &mut [u8], dv: &mut [u8]| {
                     let xs = [x.saturating_sub(st), x, (x + st).min(cw - 1)];
                     let c = y * cw + x;
                     let (u0, v0, g0) = (su[c] as i32, sv[c] as i32, g.d[c] as i32);
@@ -1118,17 +1389,52 @@ fn chroma_nr(f: &mut Frame, tc: f32, passes: usize) {
                         for xo in xs {
                             let i = yo + xo;
                             let (u, v) = (su[i] as i32, sv[i] as i32);
-                            let wc = tc - (u - u0).abs().max((v - v0).abs());
-                            let wl = ty - (g.d[i] as i32 - g0).abs();
-                            if wc > 0 && wl > 0 {
-                                au += wc * wl * u;
-                                av += wc * wl * v;
-                                ws += wc * wl;
-                            }
+                            let wc = (tc - (u - u0).abs().max((v - v0).abs())).max(0);
+                            let wl = (ty - (g.d[i] as i32 - g0).abs()).max(0);
+                            au += wc * wl * u;
+                            av += wc * wl * v;
+                            ws += wc * wl;
                         }
                     }
                     du[x] = ((au + ws / 2) / ws) as u8;
                     dv[x] = ((av + ws / 2) / ws) as u8;
+                };
+                let (lo, hi) = (st.min(cw), cw.saturating_sub(st).max(st.min(cw)));
+                for x in (0..lo).chain(hi..cw) {
+                    px(x, du, dv);
+                }
+                // The interior: branch-free over equal-length slices, the divide in float (the
+                // sums stay under 2^24, so it is exact enough to round the same way).
+                let n = hi - lo;
+                let (uc, vc, gc) = (&su[ys[1] + lo..][..n], &sv[ys[1] + lo..][..n], &g.d[ys[1] + lo..][..n]);
+                let (eu, ev) = (&mut du[lo..hi], &mut dv[lo..hi]);
+                let mut acc = [[0i32; 3]; 64];
+                let mut x = 0;
+                while x < n {
+                    let m = (n - x).min(64);
+                    let acc = &mut acc[..m];
+                    acc.fill([0; 3]);
+                    for yo in ys {
+                        for xo in [lo - st, lo, lo + st] {
+                            let (tu, tv, tg) = (&su[yo + xo + x..][..m], &sv[yo + xo + x..][..m], &g.d[yo + xo + x..][..m]);
+                            let (cu, cv, cg) = (&uc[x..][..m], &vc[x..][..m], &gc[x..][..m]);
+                            for i in 0..m {
+                                let (u, v) = (tu[i] as i32, tv[i] as i32);
+                                let wc = (tc - (u - cu[i] as i32).abs().max((v - cv[i] as i32).abs())).max(0);
+                                let wl = (ty - (tg[i] as i32 - cg[i] as i32).abs()).max(0);
+                                let k = wc * wl;
+                                acc[i][0] += k * u;
+                                acc[i][1] += k * v;
+                                acc[i][2] += k;
+                            }
+                        }
+                    }
+                    for i in 0..m {
+                        let r = 1.0 / acc[i][2] as f32;
+                        eu[x + i] = (acc[i][0] as f32 * r + 0.5) as i32 as u8;
+                        ev[x + i] = (acc[i][1] as f32 * r + 0.5) as i32 as u8;
+                    }
+                    x += m;
                 }
             }
         });
@@ -1491,23 +1797,25 @@ pub(crate) fn sharpen(f: &mut Frame, amt: i32, core: i32) {
         for y in y0 + 1..y1 + 1 {
             let d = unsafe { o.sl(y * w, w) };
             let (a, b, c) = (&src[(y - 1) * w..][..w], &src[y * w..][..w], &src[(y + 1) * w..][..w]);
-            for x in 1..w - 1 {
-                let n = [a[x - 1], a[x], a[x + 1], b[x - 1], b[x + 1], c[x - 1], c[x], c[x + 1]];
-                let v = b[x] as i32;
-                let blur = 4 * v + 2 * (n[1] as i32 + n[3] as i32 + n[4] as i32 + n[6] as i32) + n[0] as i32 + n[2] as i32 + n[5] as i32 + n[7] as i32;
-                let d16 = 16 * v - blur;
-                let mag = d16.abs() - core * 16;
-                if mag <= 0 {
-                    continue;
-                }
-                let (mut mn, mut mx) = (b[x], b[x]);
-                for p in n {
-                    mn = mn.min(p);
-                    mx = mx.max(p);
-                }
-                let m = 2 + (mx - mn) as i32 / 8;
+            // Branch-free over equal-length slices so it vectorises: detail under the core gets
+            // e = 0, and the clamp to the local range is then a no-op.
+            let n = w - 2;
+            let (a0, a1, a2) = (&a[..n], &a[1..][..n], &a[2..][..n]);
+            let (b0, b1, b2) = (&b[..n], &b[1..][..n], &b[2..][..n]);
+            let (c0, c1, c2) = (&c[..n], &c[1..][..n], &c[2..][..n]);
+            let dd = &mut d[1..w - 1];
+            for i in 0..n {
+                let v = b1[i] as i32;
+                let (p0, p1, p2, p3, p4, p5, p6, p7) =
+                    (a0[i] as i32, a1[i] as i32, a2[i] as i32, b0[i] as i32, b2[i] as i32, c0[i] as i32, c1[i] as i32, c2[i] as i32);
+                let d16 = 12 * v - 2 * (p1 + p3 + p4 + p6) - (p0 + p2 + p5 + p7);
+                let mag = (d16.abs() - core * 16).max(0);
+                let mn = v.min(p0).min(p1).min(p2).min(p3).min(p4).min(p5).min(p6).min(p7);
+                let mx = v.max(p0).max(p1).max(p2).max(p3).max(p4).max(p5).max(p6).max(p7);
+                let m = 2 + (mx - mn) / 8;
                 let e = (mag * amt) >> 12;
-                d[x] = cl8((v + if d16 < 0 { -e } else { e }).clamp(mn as i32 - m, mx as i32 + m));
+                let e = if d16 < 0 { -e } else { e };
+                dd[i] = (v + e).clamp(mn - m, mx + m).clamp(0, 255) as u8;
             }
         }
     });
@@ -1566,6 +1874,10 @@ impl Session {
     /// Merges whatever was added and finishes it. The session is empty afterwards.
     pub(crate) fn finish(&mut self, p: &Params) -> Option<Frame> {
         PROGRESS.store(5, Relaxed);
+        let mut t = now_ms();
+        for s in &STAGE[..7] {
+            s.store(0, Relaxed);
+        }
         let mut f = if let Some(s) = self.stack.take() {
             stack_resolve(s)
         } else if self.nf >= 2 && p.hdr == 2 {
@@ -1580,17 +1892,24 @@ impl Session {
         self.fr = [None, None, None];
         self.nf = 0;
         PROGRESS.store(60, Relaxed);
+        lap(&mut t, 0);
         let sg = noise(&f.y, f.w, f.h);
+        // Daylight frames arrive clean (the ISP has denoised a single shot, a stack has averaged
+        // its own): the luma filter would only cost detail and time there, and one chroma pass
+        // is plenty. Night and Astro always get the full treatment.
         let (lt, lp, ct, cp) = match p.mode {
             NIGHT => (3.0 * sg + 2.0, 2, 4.0 * sg + 10.0, 4),
             ASTRO => (3.0 * sg + 3.0, 3, 28.0, 5),
-            _ => (minf(1.6 * sg + 1.0, 10.0), 1, minf(3.0 * sg + 5.0, 14.0), 2),
+            _ => (minf(1.6 * sg + 1.0, 10.0), (sg >= 1.8) as usize, minf(3.0 * sg + 5.0, 14.0), if sg < 2.5 { 1 } else { 2 }),
         };
         luma_nr(&mut f, lt, lp);
+        lap(&mut t, 1);
         chroma_nr(&mut f, ct, cp);
+        lap(&mut t, 2);
         if p.mode == PORTRAIT {
             portrait(&mut f, &p.faces[..p.nf], p.rot);
         }
+        lap(&mut t, 3);
         PROGRESS.store(75, Relaxed);
         let tn = match p.mode {
             NIGHT => Tone { shadows: 0.9, highlights: 0.15, local: 30, astro: false },
@@ -1601,9 +1920,11 @@ impl Session {
             _ => Tone { shadows: 0.3, highlights: 0.1, local: 24, astro: false },
         };
         tone(&mut f, &tn, &look(p.profile));
+        lap(&mut t, 4);
         PROGRESS.store(90, Relaxed);
         let amt = [70, 150, 250][p.sharp.clamp(0, 2) as usize] * if p.mode == NIGHT { 7 } else { 10 } / 10;
         sharpen(&mut f, amt, if p.mode == NIGHT || p.mode == ASTRO { 2 } else { 1 });
+        lap(&mut t, 5);
         PROGRESS.store(95, Relaxed);
         Some(f)
     }
@@ -1703,35 +2024,82 @@ mod jni {
         }
     }
 
-    /// `int nativeCamFinish(long h, float[] params, Bitmap out)`
-    ///
-    /// Merges and finishes the session into `out`, an ARGB_8888 bitmap of the crop's size
-    /// (swapped for a 90/270 rotation). Returns 1, or <= 0 with the bitmap untouched.
+    /// `int nativeCamAddBitmap(long h, Bitmap src)`: ingests one RGBA_8888 image (a decoded JPEG)
+    /// as the session's single frame, for a camera that gives an app no usable YUV stream. Returns < 0 on error.
     #[no_mangle]
-    pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeCamFinish(env: Env, _c: Obj, h: i64, params: Obj, out: Obj) -> i32 {
+    pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeCamAddBitmap(env: Env, _c: Obj, h: i64, src: Obj) -> i32 {
         let s = h as *mut Session;
-        let mut v = [0f32; 24];
-        if s.is_null() || out.is_null() || get_region(env, params, GET_FLOAT_ARRAY_REGION, &mut v) < 7 {
+        if s.is_null() || src.is_null() {
             return -2;
         }
+        let mut info = [0u32; 5];
+        let mut px: *mut c_void = ptr::null_mut();
+        if AndroidBitmap_getInfo(env, src, &mut info) != 0 || info[3] != 1 {
+            return -4;
+        }
+        let (w, hgt, stride) = (info[0] as usize, info[1] as usize, info[2] as usize);
+        if AndroidBitmap_lockPixels(env, src, &mut px) != 0 || px.is_null() {
+            return -5;
+        }
+        let f = from_rgba(slice::from_raw_parts(px as *const u8, stride * hgt), w, hgt, stride);
+        AndroidBitmap_unlockPixels(env, src);
+        match f {
+            Some(f) => (*s).add(f, 0),
+            None => -3,
+        }
+    }
+
+    /// `int nativeCamFinish(long h, float[] params, byte[] nv21, Bitmap thumb)`
+    ///
+    /// Merges and finishes the session into `nv21`, upright (the crop's size, swapped for a
+    /// 90/270 rotation; w * h * 3 / 2 bytes), and a small ARGB_8888 `thumb` of the same shape
+    /// with even sides. Returns 1, or <= 0 with both untouched.
+    #[no_mangle]
+    pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeCamFinish(env: Env, _c: Obj, h: i64, params: Obj, nv21: Obj, thumb: Obj) -> i32 {
+        let s = h as *mut Session;
+        let mut v = [0f32; 24];
+        if s.is_null() || nv21.is_null() || thumb.is_null() || get_region(env, params, GET_FLOAT_ARRAY_REGION, &mut v) < 7 {
+            return -2;
+        }
+        let len: unsafe extern "C" fn(Env, Obj) -> i32 = vt(env, GET_ARRAY_LENGTH);
+        let n = len(env, nv21) as usize;
         let p = Params::parse(&v);
         let Some(f) = (*s).finish(&p) else {
             return 0;
         };
+        let mut t = now_ms();
+        let swap = p.rot == 90 || p.rot == 270;
+        let (ow, oh) = if swap { (f.h, f.w) } else { (f.w, f.h) };
         let mut info = [0u32; 5];
         let mut px: *mut c_void = ptr::null_mut();
-        let (ow, oh) = if p.rot == 90 || p.rot == 270 { (f.h, f.w) } else { (f.w, f.h) };
-        if AndroidBitmap_getInfo(env, out, &mut info) != 0 || info[3] != 1 || info[0] as usize != ow || info[1] as usize != oh {
+        if n < ow * oh * 3 / 2 || AndroidBitmap_getInfo(env, thumb, &mut info) != 0 || info[3] != 1 || info[0] % 2 != 0 || info[1] % 2 != 0 || info[0] < 2 || info[1] < 2 {
             return -4;
         }
-        if AndroidBitmap_lockPixels(env, out, &mut px) != 0 || px.is_null() {
+        let (tw, th) = (info[0] as usize, info[1] as usize);
+        let small = if swap { shrink(&f, th, tw) } else { shrink(&f, tw, th) };
+        if AndroidBitmap_lockPixels(env, thumb, &mut px) != 0 || px.is_null() {
             return -5;
         }
         let stride = info[2] as usize;
-        let ok = to_rgba(&f, p.rot, p.mirror, slice::from_raw_parts_mut(px as *mut u8, stride * oh), stride);
-        AndroidBitmap_unlockPixels(env, out);
+        let mut ok = to_rgba(&small, p.rot, p.mirror, slice::from_raw_parts_mut(px as *mut u8, stride * th), stride);
+        AndroidBitmap_unlockPixels(env, thumb);
+        let get: unsafe extern "C" fn(Env, Obj, *mut u8) -> *mut c_void = vt(env, GET_PRIMITIVE_ARRAY_CRITICAL);
+        let rel: unsafe extern "C" fn(Env, Obj, *mut c_void, i32) = vt(env, RELEASE_PRIMITIVE_ARRAY_CRITICAL);
+        let d = get(env, nv21, ptr::null_mut());
+        if d.is_null() {
+            return -5;
+        }
+        ok &= to_nv21(&f, p.rot, p.mirror, slice::from_raw_parts_mut(d as *mut u8, n));
+        rel(env, nv21, d, 0);
+        lap(&mut t, 6);
         PROGRESS.store(100, Relaxed);
         ok as i32
+    }
+
+    /// `int nativeCamStage(int i)`: milliseconds the last finish spent in stage `i`.
+    #[no_mangle]
+    pub extern "C" fn Java_com_f22_iosshell_Core_nativeCamStage(_env: Env, _c: Obj, i: i32) -> i32 {
+        STAGE.get(i as usize).map_or(0, |s| s.load(Relaxed))
     }
 
     /// `int nativeCamProgress()`: 0..100 through the finish that is running.

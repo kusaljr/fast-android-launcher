@@ -48,7 +48,8 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     String[] lens;
     int lensIx, mode = Cam.PHOTO;
     // Settings, kept in prefs.
-    int flash, hdr, timer, aspect, profile, sharp, grid, videoQ;
+    int flash, hdr, timer, aspect, profile, sharp, grid, videoQ, lapse = 1;
+    boolean fps60;
     boolean level = true, mirror = true, sound = true, astro;
     // Live state.
     int ev, devRot, countdown, recState, shotGot, shotTotal, jobs;
@@ -56,6 +57,9 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     boolean capturing, flat, steady, ready, resumed, asked;
     long recStart, recPaused, pausedAt;
     Bitmap thumb;
+    /** The well's picture from before the shot in flight, should that shot fail. */
+    private Bitmap thumbBefore;
+    boolean saving;
     Uri lastUri, captureOut;
     boolean lastVideo, forCaller;
 
@@ -87,8 +91,12 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
         mirror = prefs.getBoolean("mirror", true);
         sound = prefs.getBoolean("sound", true);
         astro = prefs.getBoolean("astro", false);
+        lapse = Math.max(0, Math.min(Cam.LAPSE.length - 1, prefs.getInt("lapse", 1)));
+        fps60 = prefs.getBoolean("fps60", false);
         cam = new Cam(this, this);
         lens = cam.lenses();
+        // An ultrawide the camera service once refused to open is not offered again.
+        if (prefs.getBoolean("wideBad", false)) lens[WIDE] = null;
         intent(getIntent());
         page = new FrameLayout(this);
         page.setBackgroundColor(0xFF000000);
@@ -115,7 +123,7 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
         forCaller = MediaStore.ACTION_IMAGE_CAPTURE.equals(a) || MediaStore.ACTION_IMAGE_CAPTURE_SECURE.equals(a);
         captureOut = forCaller ? (Uri) i.getParcelableExtra(MediaStore.EXTRA_OUTPUT) : null;
         if (MediaStore.INTENT_ACTION_VIDEO_CAMERA.equals(a)) mode = Cam.VIDEO;
-        else if (a != null && !Intent.ACTION_MAIN.equals(a) && mode == Cam.VIDEO) mode = Cam.PHOTO;
+        else if (a != null && !Intent.ACTION_MAIN.equals(a) && video()) mode = Cam.PHOTO;
         if (MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE.equals(a)) {
             // Over the keyguard: nothing taken before this visit is shown or opened.
             thumb = null;
@@ -197,8 +205,13 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
 
     // ───────────────────────── viewfinder ─────────────────────────
 
+    /** Video, Slow-mo or Time-lapse. */
+    boolean video() {
+        return Cam.kind(mode) != Cam.K_STILL;
+    }
+
     boolean wide() {
-        return mode == Cam.VIDEO || aspect == 1;
+        return video() || aspect == 1;
     }
 
     /** The view has decided where the picture goes: the TextureView takes exactly that shape, so nothing is stretched. */
@@ -216,7 +229,8 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     private void sync() {
         if (cam == null) return;
         cam.mode = mode;
-        cam.flash = mode == Cam.VIDEO ? (flash == Cam.FL_TORCH ? Cam.FL_TORCH : Cam.FL_OFF) : flash;
+        cam.flash = video() ? (flash == Cam.FL_TORCH ? Cam.FL_TORCH : Cam.FL_OFF) : flash;
+        cam.want60 = fps60;
         cam.hdr = hdr;
         cam.ev = ev;
         cam.zoom = zoom;
@@ -240,7 +254,7 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
         ready = false;
         tv.animate().cancel();
         tv.setAlpha(0.25f);
-        cam.open(lens[lensIx], mode == Cam.VIDEO, aspect, videoQ == 0 ? 1080 : 720, tv.getSurfaceTexture());
+        cam.open(lens[lensIx], Cam.kind(mode), aspect, mode == Cam.VIDEO && videoQ != 0 ? 720 : 1080, tv.getSurfaceTexture());
     }
 
     @Override
@@ -279,11 +293,17 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     public void camError(String m) {
         Log.w(Cam.TAG, "error: " + m);
         capturing = false;
-        if (lensIx == WIDE && !ready) {
-            // The hidden ultrawide would not open: back to the main lens, and stop offering it.
+        failedShot();
+        if (lensIx == WIDE) {
+            // The hidden ultrawide failed - it would not open, or (this phone) its HAL accepts the
+            // session then errors the device the moment it streams: back to the main lens, for good.
             lens[WIDE] = null;
+            ready = false;
+            prefs.edit().putBoolean("wideBad", true).apply();
+            zoom = 1;
             lensIx = MAIN;
             reopen();
+            view.toast("Ultra-wide isn\u2019t available on this phone", 2200);
             return;
         }
         view.toast(m, 3000);
@@ -299,7 +319,26 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
         shotGot = got;
         shotTotal = total;
         capturing = !done;
-        if (done && !ok) view.toast("Could not take the photo", 2500);
+        if (done && !ok) {
+            failedShot();
+            view.toast("Could not take the photo", 2500);
+        }
+        view.invalidate();
+    }
+
+    /** The shot whose viewfinder grab is in the well came to nothing: the well shows the last real picture again. */
+    private void failedShot() {
+        if (!saving) return;
+        saving = false;
+        thumb = thumbBefore;
+        thumbBefore = null;
+        if (view != null) view.invalidate();
+    }
+
+    @Override
+    public void camThumb(Bitmap t) {
+        thumb = t;
+        thumbBefore = null;
         view.invalidate();
     }
 
@@ -324,6 +363,8 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
         }
         lastUri = uri;
         lastVideo = video;
+        saving = false;
+        thumbBefore = null;
         if (t != null) thumb = t;
         prefs.edit().putString("last", uri.toString()).putBoolean("lastVideo", video).apply();
         view.popThumb();
@@ -353,15 +394,15 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     // ───────────────────────── actions ─────────────────────────
 
     void setMode(int m) {
-        if (m < 0 || m > Cam.VIDEO || m == mode || recState != 0 || capturing || countdown > 0) return;
-        boolean was = mode == Cam.VIDEO;
+        if (m < 0 || m > Cam.NIGHT || m == mode || recState != 0 || capturing || countdown > 0) return;
+        int was = Cam.kind(mode);
         mode = m;
         ev = 0;
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         view.modeChanged();
         cam.unfocus();
         sync();
-        if (was != (m == Cam.VIDEO)) reopen();
+        if (was != Cam.kind(m)) reopen();
         else cam.update();
     }
 
@@ -419,13 +460,15 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
 
     void shutter() {
         if (!ready || info == null) return;
-        if (mode == Cam.VIDEO) {
+        if (video()) {
             if (recState != 0) {
                 cam.stopRecord();
+            } else if (mode == Cam.SLOMO && info.slowFps == 0) {
+                view.toast("Slow-mo isn\u2019t available on this camera", 2200);
             } else {
                 play(MediaActionSound.START_VIDEO_RECORDING);
                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                cam.record(rotation());
+                cam.record(rotation(), Cam.LAPSE[lapse]);
             }
             return;
         }
@@ -480,6 +523,19 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
         shotTotal = mode == Cam.NIGHT ? (astro ? Cam.ASTRO_FRAMES : Cam.NIGHT_FRAMES) : mode == Cam.PHOTO && hdr > 0 ? 3 : 1;
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
         view.shutterPulse();
+        if (!forCaller && tv.getWidth() > 0) {
+            // What the viewfinder shows this instant goes into the well at once (a GPU read-back
+            // of a few milliseconds); the finished picture replaces it when Rust is done.
+            long t0 = SystemClock.elapsedRealtimeNanos();
+            Bitmap grab = tv.getBitmap(144, Math.max(2, Math.round(144f * tv.getHeight() / tv.getWidth())));
+            if (grab != null) {
+                if (!saving) thumbBefore = thumb;
+                thumb = grab;
+                saving = true;
+                view.popThumb();
+            }
+            Log.i(Cam.TAG, "instant thumbnail in " + (SystemClock.elapsedRealtimeNanos() - t0) / 100_000 / 10f + " ms");
+        }
         play(MediaActionSound.SHUTTER_CLICK);
         sync();
         cam.shoot(rotation(), info.front && mirror, profile, sharp, captureOut);
@@ -503,7 +559,7 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     void changed(String key, int value) {
         prefs.edit().putInt(key, value).apply();
         sync();
-        if (key.equals("aspect") || key.equals("videoQ")) reopen();
+        if (key.equals("aspect") || key.equals("videoQ") || key.equals("fps60")) reopen();
         else cam.update();
         view.invalidate();
     }
@@ -511,11 +567,16 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
     void changed(String key, boolean value) {
         prefs.edit().putBoolean(key, value).apply();
         sync();
-        cam.update();
+        if (key.equals("fps60")) reopen();
+        else cam.update();
         view.invalidate();
     }
 
     void openLast() {
+        if (saving) {
+            view.toast("Saving\u2026", 1000);
+            return;
+        }
         if (lastUri == null) return;
         final Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(lastUri, lastVideo ? "video/mp4" : "image/jpeg")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -601,11 +662,13 @@ public final class CameraActivity extends AppAct implements Cam.Host, TextureVie
 /** Everything on top of the viewfinder, drawn in one view: bars, strip, shutter, overlays, the settings panel. */
 final class CamView extends View {
     private static final int YELLOW = 0xFFFFD60A, RED = 0xFFFF453A, WHITE = 0xFFFFFFFF, DIM = 0x99FFFFFF, GLASS = 0x59000000;
-    private static final String[] MODES = {"NIGHT", "PORTRAIT", "PHOTO", "VIDEO"};
+    private static final String[] MODES = {"TIME-LAPSE", "SLO-MO", "VIDEO", "PHOTO", "PORTRAIT", "NIGHT"};
+    /** Distance between two modes of the strip, dp. */
+    private static final float STEP = 100;
     // Hit targets.
-    private static final int NONE = 0, PREVIEW = 1, SHUTTER = 2, THUMB = 3, FLIP = 4, BAR = 10, PILL = 20, STRIP = 30, PINCH = 40;
+    private static final int NONE = 0, PREVIEW = 1, SHUTTER = 2, THUMB = 3, FLIP = 4, BAR = 10, PILL = 20, STRIP = 30, PINCH = 40, SPEED = 50;
     // Top bar items.
-    private static final int B_FLASH = 0, B_HDR = 1, B_ASTRO = 2, B_TIMER = 3, B_ASPECT = 4, B_QUALITY = 5, B_MORE = 6;
+    private static final int B_FLASH = 0, B_HDR = 1, B_ASTRO = 2, B_TIMER = 3, B_ASPECT = 4, B_QUALITY = 5, B_MORE = 6, B_FPS = 7;
     private static final String[] ROWS = {"Colour profile", "Sharpness", "Grid", "Horizon level", "Mirror selfie", "Shutter sound", "Video"};
     private static final String[][] OPTS = {{"Natural", "Vivid", "Leica", "B&W"}, {"Soft", "Balanced", "Crisp"}, {"Off", "3\u00D73", "Golden"},
             {"Off", "On"}, {"Off", "On"}, {"Off", "On"}, {"1080p", "720p"}};
@@ -617,7 +680,7 @@ final class CamView extends View {
     private final Matrix mx = new Matrix();
     private final float d = U.d;
     private float w, h, barH, shCx, shCy, stripY, pillsY;
-    private final int[] bar = new int[6];
+    private final int[] bar = new int[8];
     private int nBar;
     private final float[] pillZ = new float[3];
     private final int[] pillLens = new int[3];
@@ -663,7 +726,7 @@ final class CamView extends View {
         this.a = a;
         slop = ViewConfiguration.get(a).getScaledTouchSlop();
         Anim.snap(strip, a.mode);
-        Anim.snap(vid, a.mode == Cam.VIDEO ? 1 : 0);
+        Anim.snap(vid, a.video() ? 1 : 0);
     }
 
     // ───────────────────────── layout ─────────────────────────
@@ -698,6 +761,12 @@ final class CamView extends View {
         boolean fl = a.info != null && a.info.flash;
         switch (a.mode) {
             case Cam.VIDEO:
+                if (fl) bar[nBar++] = B_FLASH;
+                bar[nBar++] = B_QUALITY;
+                if (a.info != null && a.info.fps60) bar[nBar++] = B_FPS;
+                break;
+            case Cam.SLOMO:
+            case Cam.TIMELAPSE:
                 if (fl) bar[nBar++] = B_FLASH;
                 bar[nBar++] = B_QUALITY;
                 break;
@@ -780,7 +849,7 @@ final class CamView extends View {
 
     void modeChanged() {
         Anim.to(this, strip, a.mode);
-        Anim.to(this, vid, a.mode == Cam.VIDEO ? 1 : 0);
+        Anim.to(this, vid, a.video() ? 1 : 0);
         fShown = false;
         fLock = false;
         relayout();
@@ -940,7 +1009,9 @@ final class CamView extends View {
         }
         // What the mode is doing, in a line under the top edge.
         String note = null;
-        if (a.mode == Cam.NIGHT && a.astro) {
+        if (a.mode == Cam.SLOMO && a.info != null && a.info.kind == Cam.K_SLOW && a.info.slowFps == 0) {
+            note = "Slow-mo isn\u2019t available on this camera";
+        } else if (a.mode == Cam.NIGHT && a.astro) {
             if (a.capturing) {
                 note = "Stacking " + a.shotGot + " of " + a.shotTotal + " \u00B7 tap to finish";
             } else {
@@ -1024,7 +1095,7 @@ final class CamView extends View {
             if (pressed == BAR + i) c.scale(0.88f, 0.88f, cx, cy);
             switch (bar[i]) {
                 case B_FLASH: {
-                    int f = a.mode == Cam.VIDEO ? (a.flash == Cam.FL_TORCH ? Cam.FL_TORCH : Cam.FL_OFF) : a.flash;
+                    int f = a.video() ? (a.flash == Cam.FL_TORCH ? Cam.FL_TORCH : Cam.FL_OFF) : a.flash;
                     if (f == Cam.FL_TORCH) {
                         fill(YELLOW);
                         c.drawCircle(cx, cy, 15 * d, p);
@@ -1061,28 +1132,77 @@ final class CamView extends View {
                     c.drawRoundRect(cx - 19 * d, cy - 11 * d, cx + 19 * d, cy + 11 * d, 6 * d, 6 * d, p);
                     text(c, a.aspect == 1 ? "16:9" : "4:3", cx, cy, 12, WHITE, true);
                     break;
-                case B_QUALITY:
-                    text(c, a.videoQ == 0 ? "1080p \u00B7 30" : "720p \u00B7 30", cx, cy, 14, WHITE, true);
+                case B_QUALITY: {
+                    String q;
+                    if (a.mode == Cam.TIMELAPSE) {
+                        q = "1080p \u00B7 " + Cam.LAPSE[a.lapse] + "\u00D7";
+                    } else if (a.mode == Cam.SLOMO) {
+                        Cam.Info in = a.info;
+                        boolean live = in != null && in.kind == Cam.K_SLOW;
+                        q = !live ? "Slo-mo" : in.slowFps == 0 ? "Not available"
+                                : in.capture.getHeight() + "p \u00B7 " + in.slowFps + " fps (" + in.slowFps / 30 + "\u00D7)";
+                    } else {
+                        q = (a.videoQ == 0 ? "1080p" : "720p") + (a.info != null && a.info.fps60 ? "" : " \u00B7 30");
+                    }
+                    text(c, q, cx, cy, 14, WHITE, true);
                     break;
+                }
+                case B_FPS: {
+                    boolean hi = a.fps60;
+                    line(hi ? YELLOW : WHITE, 1.3f * d);
+                    c.drawRoundRect(cx - 19 * d, cy - 11 * d, cx + 19 * d, cy + 11 * d, 11 * d, 11 * d, p);
+                    text(c, hi ? "60" : "30", cx, cy, 12, hi ? YELLOW : WHITE, true);
+                    break;
+                }
                 default:
                     G.draw(c, panelOpen ? G.CHEV_D : G.MORE, cx, cy, 22 * d, panelOpen ? YELLOW : WHITE);
             }
             c.restore();
         }
         if (a.recState != 0) {
-            long s = a.recordedMs() / 1000;
+            long ms = a.recordedMs(), s = ms / 1000;
             String t = String.format(java.util.Locale.US, "%02d:%02d", s / 60, s % 60);
+            // Time-lapse and slow motion: the time recorded, then the time it will play for.
+            long play = a.mode == Cam.TIMELAPSE ? ms / Cam.LAPSE[a.lapse] / 1000
+                    : a.mode == Cam.SLOMO && a.info != null ? ms * (a.info.slowFps / 30) / 1000 : -1;
+            if (play >= 0) t += String.format(java.util.Locale.US, " \u2192 %02d:%02d", play / 60, play % 60);
+            float half = (play >= 0 ? 76 : 40) * d;
             fill(a.recState == 2 ? 0xB3000000 : RED);
-            c.drawRoundRect(w / 2 - 40 * d, cy - 14 * d, w / 2 + 40 * d, cy + 14 * d, 8 * d, 8 * d, p);
-            if (a.recState == 2 || (a.recordedMs() / 500) % 2 == 0) {
+            c.drawRoundRect(w / 2 - half, cy - 14 * d, w / 2 + half, cy + 14 * d, 8 * d, 8 * d, p);
+            if (a.recState == 2 || (ms / 500) % 2 == 0) {
                 fill(a.recState == 2 ? DIM : WHITE);
-                c.drawCircle(w / 2 - 27 * d, cy, 3.5f * d, p);
+                c.drawCircle(w / 2 - half + 13 * d, cy, 3.5f * d, p);
             }
             text(c, t, w / 2 + 6 * d, cy, 15, WHITE, true);
         }
     }
 
+    private boolean speeds() {
+        return a.mode == Cam.TIMELAPSE && a.recState == 0;
+    }
+
+    private float speedX(int i) {
+        return w / 2 + (i - (Cam.LAPSE.length - 1) / 2f) * 50 * d;
+    }
+
     private void drawPills(Canvas c) {
+        if (speeds()) {
+            // Time-lapse: how many seconds of the world go into one of video.
+            float half = Cam.LAPSE.length * 25 * d;
+            fill(GLASS);
+            c.drawRoundRect(w / 2 - half - 2 * d, pillsY - 22 * d, w / 2 + half + 2 * d, pillsY + 22 * d, 22 * d, 22 * d, p);
+            for (int i = 0; i < Cam.LAPSE.length; i++) {
+                float cx = speedX(i);
+                boolean on = i == a.lapse;
+                fill(on ? 0x80000000 : 0x40000000);
+                c.drawCircle(cx, pillsY, (on ? 19 : 16) * d, p);
+                c.save();
+                c.rotate(rot[0], cx, pillsY);
+                text(c, Cam.LAPSE[i] + "\u00D7", cx, pillsY, on ? 12.5f : 11.5f, on ? YELLOW : WHITE, true);
+                c.restore();
+            }
+            return;
+        }
         if (nPill == 0 || a.countdown > 0) return;
         int on = activePill();
         float half = (nPill * 44 - 4) * d / 2;
@@ -1110,8 +1230,8 @@ final class CamView extends View {
         float alpha = 1 - rec[0];
         if (alpha < 0.02f) return;
         for (int i = 0; i < MODES.length; i++) {
-            float x = w / 2 + (i - strip[0]) * 92 * d, near = 1 - Math.min(1, Math.abs(i - strip[0]));
-            if (x < -60 * d || x > w + 60 * d) continue;
+            float x = w / 2 + (i - strip[0]) * STEP * d, near = 1 - Math.min(1, Math.abs(i - strip[0]));
+            if (x < -70 * d || x > w + 70 * d) continue;
             if (near > 0.01f) {
                 fill(U.alpha(GLASS, near * alpha));
                 Ui.font(13, U.semi, 0, Paint.Align.CENTER);
@@ -1147,11 +1267,13 @@ final class CamView extends View {
 
     private void drawSides(Canvas c) {
         float lx = 50 * d, rx = w - 50 * d, rad = 23 * d;
-        // Left: the last picture; while recording, pause and resume.
+        // Left: the last picture; while recording video, pause and resume.
         if (a.recState != 0) {
-            fill(GLASS);
-            c.drawCircle(lx, shCy, rad, p);
-            G.draw(c, a.recState == 2 ? G.PLAY : G.PAUSE, lx, shCy, 22 * d, WHITE);
+            if (a.mode == Cam.VIDEO) {
+                fill(GLASS);
+                c.drawCircle(lx, shCy, rad, p);
+                G.draw(c, a.recState == 2 ? G.PLAY : G.PAUSE, lx, shCy, 22 * d, WHITE);
+            }
         } else {
             c.save();
             c.scale(pop[0], pop[0], lx, shCy);
@@ -1175,6 +1297,13 @@ final class CamView extends View {
             }
             line(WHITE, 1.6f * d);
             c.drawCircle(lx, shCy, rad, p);
+            if (a.saving || a.jobs > 0) {
+                // Still being finished and saved: an arc runs round the well.
+                line(YELLOW, 2.4f * d);
+                r.set(lx - rad - 3.5f * d, shCy - rad - 3.5f * d, lx + rad + 3.5f * d, shCy + rad + 3.5f * d);
+                c.drawArc(r, android.os.SystemClock.uptimeMillis() % 900 * 0.4f - rot[0], 110, false, p);
+                postInvalidateOnAnimation();
+            }
             c.restore();
         }
         // Right: front / back.
@@ -1266,7 +1395,9 @@ final class CamView extends View {
             for (int i = 0; i < nBar; i++) if (Math.abs(x - barX(i)) < w / Math.max(nBar, 3) / 2) return BAR + i;
             return NONE;
         }
-        if (Math.abs(y - pillsY) < 24 * d && a.countdown == 0) {
+        if (Math.abs(y - pillsY) < 24 * d && speeds()) {
+            for (int i = 0; i < Cam.LAPSE.length; i++) if (Math.abs(x - speedX(i)) < 25 * d) return SPEED + i;
+        } else if (Math.abs(y - pillsY) < 24 * d && a.countdown == 0) {
             for (int i = 0; i < nPill; i++) if (Math.abs(x - pillX(i)) < 22 * d) return PILL + i;
         }
         if (Math.abs(y - stripY) < 22 * d && a.recState == 0) return STRIP;
@@ -1277,6 +1408,9 @@ final class CamView extends View {
     private void click(int t, float x) {
         if (t == SHUTTER) {
             a.shutter();
+        } else if (t >= SPEED) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            a.changed("lapse", a.lapse = t - SPEED);
         } else if (t == THUMB) {
             if (a.recState != 0) a.cam.pauseRecording();
             else a.openLast();
@@ -1284,8 +1418,8 @@ final class CamView extends View {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             a.flip();
         } else if (t >= STRIP) {
-            a.setMode(Math.round(strip[2] + (x - w / 2) / (92 * d)));
-        } else if (t >= PILL) {
+            a.setMode(Math.round(strip[2] + (x - w / 2) / (STEP * d)));
+        } else if (t >= PILL && t < STRIP) {
             int i = t - PILL;
             if (i < nPill) a.setLens(pillLens[i], pillLens[i] == CameraActivity.WIDE ? 1 : pillZ[i]);
         } else if (t >= BAR && t - BAR < nBar) {
@@ -1293,7 +1427,7 @@ final class CamView extends View {
             if (a.capturing || a.countdown > 0) return;
             switch (bar[t - BAR]) {
                 case B_FLASH:
-                    if (a.mode == Cam.VIDEO) a.flash = a.flash == Cam.FL_TORCH ? Cam.FL_OFF : Cam.FL_TORCH;
+                    if (a.video()) a.flash = a.flash == Cam.FL_TORCH ? Cam.FL_OFF : Cam.FL_TORCH;
                     else a.flash = (a.flash + 1) % 4;
                     a.changed("flash", a.flash);
                     break;
@@ -1301,7 +1435,10 @@ final class CamView extends View {
                 case B_ASTRO: a.changed("astro", a.astro = !a.astro); break;
                 case B_TIMER: a.changed("timer", a.timer = (a.timer + 1) % 3); break;
                 case B_ASPECT: a.changed("aspect", a.aspect = 1 - a.aspect); break;
-                case B_QUALITY: a.changed("videoQ", a.videoQ = 1 - a.videoQ); break;
+                case B_QUALITY:
+                    if (a.mode == Cam.VIDEO) a.changed("videoQ", a.videoQ = 1 - a.videoQ);
+                    break;
+                case B_FPS: a.changed("fps60", a.fps60 = !a.fps60); break;
                 default:
                     panelOpen = !panelOpen;
                     Anim.to(this, panel, panelOpen ? 1 : 0);

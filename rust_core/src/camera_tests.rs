@@ -727,8 +727,68 @@ fn bench_12mp() {
         }
         let added = t.elapsed();
         let out = s.finish(&params(mode, hdr, NATURAL)).unwrap();
-        let mut px = vec![0u8; w * h * 4];
-        to_rgba(&out, 90, false, &mut px, h * 4);
-        println!("{name:10} add {:>5} ms   total {:>5} ms", added.as_millis(), t.elapsed().as_millis());
+        let mut nv = vec![0u8; w * h * 3 / 2];
+        let mut px = vec![0u8; 192 * 256 * 4];
+        assert!(to_nv21(&out, 90, false, &mut nv));
+        assert!(to_rgba(&shrink(&out, 256, 192), 90, false, &mut px, 192 * 4));
+        let st: Vec<i32> = STAGE.iter().map(|s| s.load(std::sync::atomic::Ordering::Relaxed)).collect();
+        println!("{name:10} add {:>5} ms   total {:>5} ms   stages {st:?}", added.as_millis(), t.elapsed().as_millis());
     }
+}
+
+#[test]
+fn nv21_output_turns_and_mirrors_like_the_rgba_one() {
+    let (w, h) = (96usize, 64usize);
+    let mut f = Frame::new(w, h);
+    for i in 0..w * h {
+        f.y[i] = (i * 37 % 251) as u8;
+    }
+    for i in 0..w * h / 4 {
+        f.u[i] = (i * 13 % 241) as u8;
+        f.v[i] = (i * 29 % 239) as u8;
+    }
+    // Grey twins: luma only, and each chroma plane posing as a luma plane of half the size.
+    let grey = |src: &[u8], w: usize, h: usize| {
+        let mut g = Frame::new(w, h);
+        g.y.copy_from_slice(src);
+        g.u.fill(128);
+        g.v.fill(128);
+        g
+    };
+    let (gy, gu, gv) = (grey(&f.y, w, h), grey(&f.u, w / 2, h / 2), grey(&f.v, w / 2, h / 2));
+    for rot in [0, 90, 180, 270] {
+        for mirror in [false, true] {
+            let (ow, oh) = if rot == 90 || rot == 270 { (h, w) } else { (w, h) };
+            let mut nv = vec![0u8; ow * oh * 3 / 2];
+            assert!(to_nv21(&f, rot, mirror, &mut nv));
+            let plane = |g: &Frame, ow: usize, oh: usize| {
+                let mut px = vec![0u8; ow * oh * 4];
+                assert!(to_rgba(g, rot, mirror, &mut px, ow * 4));
+                (0..ow * oh).map(|i| px[i * 4]).collect::<Vec<u8>>()
+            };
+            assert_eq!(&nv[..ow * oh], &plane(&gy, ow, oh)[..], "luma rot {rot} mirror {mirror}");
+            let (eu, ev) = (plane(&gu, ow / 2, oh / 2), plane(&gv, ow / 2, oh / 2));
+            for i in 0..ow * oh / 4 {
+                assert_eq!((nv[ow * oh + 2 * i], nv[ow * oh + 2 * i + 1]), (ev[i], eu[i]), "chroma rot {rot} mirror {mirror} at {i}");
+            }
+        }
+    }
+    assert!(!to_nv21(&f, 0, false, &mut vec![0u8; 10]));
+}
+
+#[test]
+fn shrink_keeps_the_picture() {
+    let (w, h) = (640usize, 480usize);
+    let mut f = Frame::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            f.y[y * w + x] = if x < w / 2 { 40 } else { 200 };
+        }
+    }
+    f.u.fill(100);
+    f.v.fill(150);
+    let t = shrink(&f, 96, 72);
+    assert_eq!((t.w, t.h), (96, 72));
+    assert_eq!((t.y[36 * 96 + 10], t.y[36 * 96 + 86]), (40, 200));
+    assert!(t.u.iter().all(|&u| u == 100) && t.v.iter().all(|&v| v == 150));
 }

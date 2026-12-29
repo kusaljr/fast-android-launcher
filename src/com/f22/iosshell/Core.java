@@ -258,13 +258,20 @@ final class Core {
 
     /**
      * Merges the session and finishes it (noise reduction, portrait blur, tone, colour profile,
-     * sharpening) into out, an ARGB_8888 bitmap of the crop's size, turned upright.
+     * sharpening) into nv21 (the crop turned upright, w * h * 3 / 2 bytes, ready for YuvImage) and
+     * thumb, a small ARGB_8888 bitmap of the same shape with even sides.
      * params = {mode (0 photo, 1 night, 2 portrait, 3 astro), hdr (0, 1, 2 = EV bracket),
      * profile (0 Pixel Natural, 1 Vivid, 2 Leica Moody, 3 Monochrome), sharpness (0..2),
      * rotation (clockwise degrees), mirror, faces, then left, top, right, bottom of each face as
      * fractions of the frame}. Returns 1.
      */
-    static native int nativeCamFinish(long session, float[] params, android.graphics.Bitmap out);
+    /** Ingests one RGBA_8888 bitmap (a decoded JPEG) as the session's single frame. Returns < 0 on error. */
+    static native int nativeCamAddBitmap(long session, android.graphics.Bitmap src);
+
+    static native int nativeCamFinish(long session, float[] params, byte[] nv21, android.graphics.Bitmap thumb);
+
+    /** Milliseconds the last finish spent in stage i: merge, luma NR, chroma NR, portrait, tone, sharpen, output, ... */
+    static native int nativeCamStage(int i);
 
     /** 0..100 through the finish that is running. */
     static native int nativeCamProgress();

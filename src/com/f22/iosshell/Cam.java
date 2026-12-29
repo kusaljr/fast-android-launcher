@@ -23,7 +23,6 @@ import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
-import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaCodec;
@@ -62,7 +61,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class Cam {
     static final String TAG = "IosCam";
     /** Modes of the strip, in its order. */
-    static final int NIGHT = 0, PORTRAIT = 1, PHOTO = 2, VIDEO = 3;
+    static final int TIMELAPSE = 0, SLOMO = 1, VIDEO = 2, PHOTO = 3, PORTRAIT = 4, NIGHT = 5;
+    /** What a session is configured for. */
+    static final int K_STILL = 0, K_VIDEO = 1, K_LAPSE = 2, K_SLOW = 3;
+    static final int[] LAPSE = {5, 10, 15, 30, 60};
+
+    static int kind(int mode) {
+        return mode == TIMELAPSE ? K_LAPSE : mode == SLOMO ? K_SLOW : mode == VIDEO ? K_VIDEO : K_STILL;
+    }
+
     static final int FL_OFF = 0, FL_AUTO = 1, FL_ON = 2, FL_TORCH = 3;
     /** camera.rs: PHOTO, NIGHT, PORTRAIT, ASTRO and the nativeCamAdd flags. */
     private static final int R_PHOTO = 0, R_NIGHT = 1, R_PORTRAIT = 2, R_ASTRO = 3, F_STACK = 1, F_DEHOT = 2;
@@ -84,6 +91,9 @@ final class Cam {
         /** Pictures still being merged and saved. */
         void camJobs(int pending);
 
+        /** The finished picture's thumbnail, as soon as it exists and before the file does. */
+        void camThumb(Bitmap thumb);
+
         void camSaved(Uri uri, Bitmap thumb, boolean video, boolean forCaller);
 
         /** 0 stopped, 1 recording, 2 paused. */
@@ -93,8 +103,9 @@ final class Cam {
     /** What the open camera can do, as the UI needs it. */
     static final class Info {
         String id;
-        boolean front, flash, faces, video;
-        int orientation, evMin, evMax, tier;
+        boolean front, flash, faces, video, fps60;
+        /** Slow motion's capture rate, 0 if this camera has no high-speed mode. */
+        int kind, orientation, evMin, evMax, tier, slowFps;
         float evStep = 0.1f, zoomMin = 1, zoomMax = 1;
         Size preview, capture;
     }
@@ -107,8 +118,9 @@ final class Cam {
     private final Handler h, io;
     private final ExecutorService dsp = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(() -> {
-            // Below the UI and the camera threads: a merge may take every core but not their turn.
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 3);
+            // The default priority (its workers inherit it), so the scheduler gives the merge the
+            // big cores; the viewfinder is the HAL's and the compositor's and does not wait on it.
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT);
             r.run();
         }, "cam-dsp");
         return t;
@@ -118,7 +130,7 @@ final class Cam {
     // What the UI wants; read on the camera thread whenever a request is built.
     volatile int mode = PHOTO, flash, ev, hdr;
     volatile float zoom = 1;
-    volatile boolean astro;
+    volatile boolean astro, want60;
     /** Shutter time of the latest preview frame, for the astro read-out. */
     volatile long exposureNs;
 
@@ -135,8 +147,14 @@ final class Cam {
     private Uri recUri;
     private String openId;
     private Info info;
-    private boolean video, zoomRatio, afAuto, aeLock, seqLock, recording, paused;
-    private int aspect, videoH, lastAe, afWatch, afFrames, tier;
+    private boolean video, zoomRatio, afAuto, aeLock, seqLock, recording, paused, hs;
+    private int kind, aspect, videoH, lastAe, afWatch, afFrames, tier;
+    private Range<Integer> hsPreview, hsRecord, fps60;
+    /** Slow motion's frames as the sensor stamps them, for the log. */
+    private long hsFirst, hsLast;
+    private int hsN, hsClose;
+    /** The upright picture on its way to the JPEG encoder; dsp thread only. */
+    private byte[] nv;
     private Integer bracketEv;
     private Rect active, crop;
     private MeteringRectangle[] regions;
@@ -149,7 +167,7 @@ final class Cam {
     private static final class Pending {
         long handle;
         int total, got, lost, flags, rmode, rhdr, rot, step, w, h, evBase;
-        boolean mirror, astro, bracket, stop, closed;
+        boolean mirror, astro, bracket, stop, closed, jpeg;
         /** The detected faces, then the whole parameter block for nativeCamFinish. */
         float[] faces, params;
         Uri out;
@@ -175,7 +193,7 @@ final class Cam {
 
     // ───────────────────────── lenses ─────────────────────────
 
-    /** Back main, back ultrawide (or null), front (or null). Samsung hides the ultrawide from the id list, so ids are probed too. */
+    /** Back main, back ultrawide (or null), front (or null). */
     String[] lenses() {
         String main = null, wide = null, front = null;
         float mainFov = 0, wideFov = 0;
@@ -185,7 +203,6 @@ final class Cam {
         } catch (Exception e) {
             Log.w(TAG, "camera list", e);
         }
-        for (int i = 0; i < 6; i++) if (!ids.contains(String.valueOf(i))) ids.add(String.valueOf(i));
         for (String id : ids) {
             try {
                 CameraCharacteristics c = mgr.getCameraCharacteristics(id);
@@ -208,7 +225,6 @@ final class Cam {
                     wideFov = fov;
                 }
             } catch (Exception ignored) {
-                // Not a camera on this phone.
             }
         }
         return new String[] {main, wide, front};
@@ -217,7 +233,8 @@ final class Cam {
     // ───────────────────────── open / close ─────────────────────────
 
     /** Opens `id` (or re-configures the open one) for stills at `aspect` (0 = 4:3, 1 = 16:9) or for video. */
-    void open(final String id, final boolean video, final int aspect, final int videoH, final SurfaceTexture st) {
+    void open(final String id, final int kind, final int aspect, final int videoH, final SurfaceTexture st) {
+        final boolean video = kind != K_STILL;
         final int g = gen.incrementAndGet();
         h.post(() -> {
             if (g != gen.get()) return;
@@ -226,6 +243,7 @@ final class Cam {
                     endCapture();
                     stopRecording();
                     this.video = video;
+                    this.kind = kind;
                     this.aspect = aspect;
                     this.videoH = videoH;
                     tex = st;
@@ -234,6 +252,7 @@ final class Cam {
                 }
                 closeNow();
                 this.video = video;
+                this.kind = kind;
                 this.aspect = aspect;
                 this.videoH = videoH;
                 tex = st;
@@ -304,6 +323,7 @@ final class Cam {
         surfaceOf = null;
         if (recSurface != null) recSurface.release();
         recSurface = null;
+        hs = false;
         pb = null;
         wait = null;
         faces = null;
@@ -321,7 +341,7 @@ final class Cam {
         ctx.getSharedPreferences("camera", 0).edit().putInt("tier" + openId, 1).apply();
         Log.w(TAG, "full-size YUV stream refused; using the guaranteed size");
         final String id = openId;
-        final boolean v = video;
+        final int v = kind;
         final int a = aspect, vh = videoH;
         final SurfaceTexture st = tex;
         h.post(() -> {
@@ -363,6 +383,7 @@ final class Cam {
             final Info i = new Info();
             i.id = openId;
             i.video = video;
+            i.kind = kind;
             i.tier = tier;
             Integer facing = chars.get(CameraCharacteristics.LENS_FACING), so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
             i.front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
@@ -387,6 +408,38 @@ final class Cam {
             float asp = video || aspect == 1 ? 16f / 9 : 4f / 3;
             i.preview = best(map.getOutputSizes(SurfaceTexture.class), asp, asp > 1.5f ? 1920L * 1080 : 1440L * 1080);
             if (i.preview == null) throw new IllegalStateException("no preview size");
+            // 60 fps video, where the HAL's ordinary exposure ranges reach it (not on the F22).
+            fps60 = null;
+            Range<Integer>[] fr = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (fr != null) for (Range<Integer> r : fr) if (r.getUpper() == 60 && (fps60 == null || r.getLower() > fps60.getLower())) fps60 = r;
+            i.fps60 = fps60 != null;
+            // Slow motion: the largest size the HAL records at 120 fps (else 240, else 60) in a
+            // constrained high-speed session. Its viewfinder must be that size too.
+            hsPreview = hsRecord = null;
+            Size slow = null;
+            if (kind == K_SLOW) {
+                Size[] hss = map.getHighSpeedVideoSizes();
+                for (int want : new int[] {120, 240, 60}) {
+                    if (hss == null || slow != null) break;
+                    for (Size z : hss) {
+                        if (slow != null && (long) z.getWidth() * z.getHeight() <= (long) slow.getWidth() * slow.getHeight()) continue;
+                        Range<Integer> fix = null, low = null;
+                        for (Range<Integer> r : map.getHighSpeedVideoFpsRangesFor(z)) {
+                            if (r.getUpper() != want) continue;
+                            if (r.getLower() == want) fix = r;
+                            else if (low == null || r.getLower() < low.getLower()) low = r;
+                        }
+                        if (fix == null) continue;
+                        slow = z;
+                        hsRecord = fix;
+                        hsPreview = low == null ? fix : low;
+                        i.slowFps = want;
+                    }
+                }
+                if (slow != null) i.preview = slow;
+                Log.i(TAG, "slow motion on " + openId + ": " + (slow == null ? "no high-speed configuration" : slow + " @ " + hsRecord + ", preview " + hsPreview));
+            }
+            hs = slow != null;
             // The running session lets go of the viewfinder before its buffers change size under it.
             if (session != null) {
                 try {
@@ -415,8 +468,10 @@ final class Cam {
                 int cw = cs.getWidth(), ch = cs.getHeight();
                 if ((float) cw / ch > asp) cw = Math.round(ch * asp);
                 else ch = Math.round(cw / asp);
-                cw &= ~1;
-                ch &= ~1;
+                // Whole JPEG blocks (16 px with 4:2:0 chroma) in both directions: the encoder is fed
+                // the planes as they are and has nothing to pad a ragged edge with.
+                cw &= ~15;
+                ch &= ~15;
                 crop = new Rect((cs.getWidth() - cw) / 2 & ~1, (cs.getHeight() - ch) / 2 & ~1, 0, 0);
                 crop.right = crop.left + cw;
                 crop.bottom = crop.top + ch;
@@ -425,9 +480,15 @@ final class Cam {
                 reader = ImageReader.newInstance(cs.getWidth(), cs.getHeight(), ImageFormat.YUV_420_888, NIGHT_FRAMES + 2);
                 reader.setOnImageAvailableListener(this::onImage, io);
                 outs.add(new OutputConfiguration(reader.getSurface()));
+            } else if (kind == K_SLOW && !hs) {
+                // No high-speed mode on this lens: a plain viewfinder, and the UI says so.
+                if (recSurface != null) recSurface.release();
+                recSurface = null;
+                videoSize = i.preview;
+                i.capture = i.preview;
             } else {
                 Size[] rec = map.getOutputSizes(MediaRecorder.class);
-                videoSize = null;
+                videoSize = slow;
                 for (int want : new int[] {videoH, 720, 1080}) {
                     if (rec != null && videoSize == null) for (Size s : rec) if (s.getHeight() == want && s.getWidth() * 9 == want * 16) videoSize = s;
                 }
@@ -438,14 +499,14 @@ final class Cam {
                 if (recSurface != null) recSurface.release();
                 recSurface = MediaCodec.createPersistentInputSurface();
                 File tmp = new File(ctx.getCacheDir(), "rec.tmp");
-                MediaRecorder r = newRecorder(null, tmp.getPath(), 0);
+                MediaRecorder r = newRecorder(null, tmp.getPath(), 0, 10);
                 r.release();
                 tmp.delete();
                 outs.add(new OutputConfiguration(recSurface));
             }
             info = i;
             session = null;
-            device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, h::post,
+            SessionConfiguration sc = new SessionConfiguration(hs ? SessionConfiguration.SESSION_HIGH_SPEED : SessionConfiguration.SESSION_REGULAR, outs, h::post,
                     new CameraCaptureSession.StateCallback() {
                         @Override
                         public void onConfigured(CameraCaptureSession s) {
@@ -461,7 +522,7 @@ final class Cam {
                                 main.post(() -> {
                                     if (g == gen.get()) host.camReady(i);
                                 });
-                            } catch (CameraAccessException | IllegalStateException e) {
+                            } catch (CameraAccessException | RuntimeException e) {
                                 fail(String.valueOf(e.getMessage()));
                             }
                         }
@@ -469,9 +530,18 @@ final class Cam {
                         @Override
                         public void onConfigureFailed(CameraCaptureSession s) {
                             if (old != null) old.close();
+                            Log.e(TAG, "session refused: camera " + openId + " kind " + kind + " high-speed " + hs);
                             if (g == gen.get() && !stepDown(g)) fail("Camera could not start");
                         }
-                    }));
+                    });
+            if (hs) {
+                // The frame rate is part of how a high-speed session is set up, so the HAL is told
+                // with the configuration and not only with the first request.
+                CaptureRequest.Builder sp = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                sp.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, hsRecord);
+                sc.setSessionParameters(sp.build());
+            }
+            device.createCaptureSession(sc);
         } catch (CameraAccessException | RuntimeException | java.io.IOException e) {
             Log.e(TAG, "configure", e);
             if (!stepDown(g)) fail(String.valueOf(e.getMessage()));
@@ -485,6 +555,18 @@ final class Cam {
         b.addTarget(previewSurface);
         if (video && recording) b.addTarget(recSurface);
         return b;
+    }
+
+    /** The preview request, repeating. A high-speed session only takes its own batched lists. */
+    private void repeat() throws CameraAccessException {
+        if (hs) session.setRepeatingBurst(((android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession) session).createHighSpeedRequestList(pb.build()), previewCb, h);
+        else session.setRepeatingRequest(pb.build(), previewCb, h);
+    }
+
+    /** The preview request once, for a trigger. */
+    private void once() throws CameraAccessException {
+        if (hs) session.captureBurst(((android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession) session).createHighSpeedRequestList(pb.build()), null, h);
+        else session.capture(pb.build(), null, h);
     }
 
     private boolean astroOn() {
@@ -516,7 +598,12 @@ final class Cam {
         int e = bracketEv != null ? bracketEv : ev + (astro ? Math.round(2f / info.evStep) : 0);
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(info.evMin, Math.min(info.evMax, e)));
         Range<Integer>[] fps = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if (fps != null && fps.length > 0 && (astro || video)) {
+        if (hs) {
+            // Fixed at the capture rate while recording; free to drop for a brighter viewfinder.
+            b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, recording ? hsRecord : hsPreview);
+        } else if (kind == K_VIDEO && want60 && fps60 != null) {
+            b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps60);
+        } else if (fps != null && fps.length > 0 && (astro || video)) {
             Range<Integer> pick = null;
             for (Range<Integer> r : fps) {
                 if (astro) {
@@ -543,7 +630,7 @@ final class Cam {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mode == PORTRAIT && !video
                     ? CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE : CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF);
         }
-        if (video && has(chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES), CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
+        if (video && !hs && has(chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES), CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
             b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON);
         }
         if (still) {
@@ -585,8 +672,8 @@ final class Cam {
         if (session == null || pb == null) return;
         try {
             apply(pb, false, false);
-            session.setRepeatingRequest(pb.build(), previewCb, h);
-        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            repeat();
+        } catch (CameraAccessException | RuntimeException e) {
             Log.w(TAG, "preview", e);
         }
     }
@@ -607,6 +694,15 @@ final class Cam {
             if (ae != null) lastAe = ae;
             Long exp = r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             if (exp != null) exposureNs = exp;
+            if (hs && recording) {
+                Long ts = r.get(CaptureResult.SENSOR_TIMESTAMP);
+                if (ts != null) {
+                    if (hsN > 0 && ts - hsLast < 4_000_000L) hsClose++;
+                    if (hsN == 0) hsFirst = ts;
+                    hsLast = ts;
+                    hsN++;
+                }
+            }
             faces = mode == PORTRAIT ? r.get(CaptureResult.STATISTICS_FACES) : null;
             if (afWatch != 0) {
                 Integer af = r.get(CaptureResult.CONTROL_AF_STATE);
@@ -650,18 +746,28 @@ final class Cam {
             aeLock = false;
             h.removeCallbacks(unfocusNow);
             try {
+                if (!has(chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES), CameraMetadata.CONTROL_AF_MODE_AUTO)) {
+                    // A fixed-focus lens (the ultrawide, most selfie cameras): the tap only meters.
+                    afAuto = false;
+                    aeLock = lock;
+                    apply(pb, false, false);
+                    repeat();
+                    main.post(() -> host.camFocus(lock ? 3 : 1));
+                    if (!lock) h.postDelayed(unfocusNow, 5000);
+                    return;
+                }
                 apply(pb, false, false);
                 pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
-                session.capture(pb.build(), null, h);
+                once();
                 pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
-                session.setRepeatingRequest(pb.build(), previewCb, h);
+                repeat();
                 pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
-                session.capture(pb.build(), null, h);
+                once();
                 pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
                 afWatch = lock ? 2 : 1;
                 afFrames = 0;
                 if (!lock) h.postDelayed(unfocusNow, 5000);
-            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            } catch (CameraAccessException | RuntimeException e) {
                 Log.w(TAG, "focus", e);
             }
         });
@@ -680,10 +786,10 @@ final class Cam {
                 pb = previewBuilder();
                 apply(pb, false, false);
                 pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
-                session.capture(pb.build(), null, h);
+                once();
                 pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
-                session.setRepeatingRequest(pb.build(), previewCb, h);
-            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+                repeat();
+            } catch (CameraAccessException | RuntimeException e) {
                 Log.w(TAG, "unfocus", e);
             }
         }
@@ -729,8 +835,10 @@ final class Cam {
                 p.rmode = R_PORTRAIT;
                 p.faces = mapFaces();
             } else if (!fire && hdr == 1) {
+                // A short same-exposure stack. In daylight (a fast shutter) the frames are clean
+                // already and two do what three do in dim light, a frame's wait sooner.
                 p.rhdr = 1;
-                p.total = 3;
+                p.total = exposureNs > 0 && exposureNs < 12_000_000L ? 2 : 3;
                 p.flags = F_STACK;
             } else if (!fire && hdr == 2) {
                 p.rhdr = 2;
@@ -873,7 +981,32 @@ final class Cam {
         if (img == null) return;
         final Pending p = cur;
         try {
-            if (p != null) {
+            if (p != null && p.jpeg) {
+                long ta = android.os.SystemClock.elapsedRealtime();
+                ByteBuffer bb = img.getPlanes()[0].getBuffer();
+                byte[] data = new byte[bb.remaining()];
+                bb.get(data);
+                // Decode straight to ARGB_8888 and hand the pixels to the Rust core as one frame.
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                int n = -3;
+                if (bmp != null) {
+                    // The whole frame is the crop; its upright size drives the output bitmap.
+                    p.w = bmp.getWidth() & ~1;
+                    p.h = bmp.getHeight() & ~1;
+                    synchronized (p) {
+                        n = p.closed ? 0 : Core.nativeCamAddBitmap(p.handle, bmp);
+                    }
+                    bmp.recycle();
+                }
+                p.addMs += android.os.SystemClock.elapsedRealtime() - ta;
+                if (n > 0) p.got = n;
+                else {
+                    p.lost++;
+                    Log.w(TAG, "ultrawide frame refused: " + n);
+                }
+            } else if (p != null) {
                 Image.Plane[] pl = img.getPlanes();
                 ByteBuffer y = pl[0].getBuffer(), u = pl[1].getBuffer(), v = pl[2].getBuffer();
                 int n;
@@ -920,7 +1053,7 @@ final class Cam {
                     if (e != null && e == target) n[1]++;
                     boolean settled = ae == null || ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED
                             || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CameraMetadata.CONTROL_AE_STATE_LOCKED;
-                    if (!((n[1] >= 4 && settled) || n[1] >= 10 || ++n[0] >= 24)) return false;
+                    if (!((n[1] >= 2 && settled) || n[1] >= 6 || ++n[0] >= 16)) return false;
                     try {
                         one(p);
                     } catch (CameraAccessException | IllegalStateException ex) {
@@ -966,68 +1099,62 @@ final class Cam {
         if (p != null) done(p);
     }
 
-    /** On the dsp thread: merge and finish in Rust, compress, file under DCIM/Camera. */
+    /** On the dsp thread: merge and finish in Rust, show the thumbnail, compress, file under DCIM/Camera. */
     private void finish(Pending p) {
         Uri uri = null;
         Bitmap thumb = null;
         boolean swap = p.rot == 90 || p.rot == 270;
+        final int ow = swap ? p.h : p.w, oh = swap ? p.w : p.h;
         long t1 = android.os.SystemClock.elapsedRealtime(), t2 = t1, t3 = t1;
         try {
-            Bitmap bmp = Bitmap.createBitmap(swap ? p.h : p.w, swap ? p.w : p.h, Bitmap.Config.ARGB_8888);
+            thumb = Bitmap.createBitmap(ow >= oh ? 256 : 256 * ow / oh & ~1, ow >= oh ? 256 * oh / ow & ~1 : 256, Bitmap.Config.ARGB_8888);
+            if (nv == null || nv.length != ow * oh * 3 / 2) nv = new byte[ow * oh * 3 / 2];
             int rc;
             synchronized (p) {
                 p.closed = true;
-                rc = Core.nativeCamFinish(p.handle, p.params, bmp);
+                rc = Core.nativeCamFinish(p.handle, p.params, nv, thumb);
                 Core.nativeCamFree(p.handle);
             }
             if (rc != 1) throw new IllegalStateException("finish " + rc);
             t2 = android.os.SystemClock.elapsedRealtime();
+            // The real picture is on screen from here; the file follows.
+            final Bitmap shown = thumb;
+            if (p.out == null) main.post(() -> host.camThumb(shown));
             ContentResolver cr = ctx.getContentResolver();
             long now = System.currentTimeMillis();
+            // The pixels are upright already (turned in Rust) and the tag says so, which is the
+            // one combination every gallery agrees on. The JPEG is encoded straight from the YUV
+            // planes, and the EXIF block goes in as it is written: no second pass over the file.
+            android.graphics.YuvImage img = new android.graphics.YuvImage(nv, ImageFormat.NV21, ow, oh, null);
             if (p.out != null) {
                 uri = p.out;
-                try (OutputStream o = cr.openOutputStream(uri)) {
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, o);
-                }
             } else {
                 ContentValues cv = new ContentValues();
                 cv.put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(now)) + "_RCAM.jpg");
                 cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
                 cv.put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera");
                 cv.put(MediaStore.Images.Media.DATE_TAKEN, now);
-                cv.put(MediaStore.Images.Media.WIDTH, bmp.getWidth());
-                cv.put(MediaStore.Images.Media.HEIGHT, bmp.getHeight());
+                cv.put(MediaStore.Images.Media.WIDTH, ow);
+                cv.put(MediaStore.Images.Media.HEIGHT, oh);
                 cv.put(MediaStore.Images.Media.IS_PENDING, 1);
                 uri = cr.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
                 if (uri == null) throw new IllegalStateException("MediaStore refused the picture");
-                try (OutputStream o = cr.openOutputStream(uri)) {
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, o);
-                }
-                t3 = android.os.SystemClock.elapsedRealtime();
-                // The pixels are already upright (rotated in Rust), and the tag says so, which is
-                // the one combination every gallery agrees on.
-                try (ParcelFileDescriptor fd = cr.openFileDescriptor(uri, "rw")) {
-                    ExifInterface ex = new ExifInterface(fd.getFileDescriptor());
-                    ex.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(ExifInterface.ORIENTATION_NORMAL));
-                    ex.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER);
-                    ex.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL);
-                    ex.setAttribute(ExifInterface.TAG_SOFTWARE, "iOS Shell Camera");
-                    ex.setAttribute(ExifInterface.TAG_DATETIME, new SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(new Date(now)));
-                    ex.saveAttributes();
-                } catch (Exception e) {
-                    Log.w(TAG, "exif", e);
-                }
-                cv.clear();
+            }
+            try (OutputStream o = new ExifOut(new java.io.BufferedOutputStream(cr.openOutputStream(uri), 1 << 16), exif(now, ow, oh))) {
+                if (!img.compressToJpeg(new Rect(0, 0, ow, oh), 92, o)) throw new IllegalStateException("JPEG encoder failed");
+            }
+            t3 = android.os.SystemClock.elapsedRealtime();
+            if (p.out == null) {
+                ContentValues cv = new ContentValues();
                 cv.put(MediaStore.Images.Media.IS_PENDING, 0);
                 cr.update(uri, cv, null, null);
             }
-            int tw = 192, th = Math.max(1, 192 * bmp.getHeight() / bmp.getWidth());
-            thumb = Bitmap.createScaledBitmap(bmp, tw, th, true);
-            bmp.recycle();
             long t4 = android.os.SystemClock.elapsedRealtime();
-            Log.i(TAG, "shot mode=" + p.rmode + " hdr=" + p.rhdr + " frames=" + p.got + " " + p.w + "x" + p.h + ": capture=" + (p.tIn - p.t0)
-                    + "ms (add=" + p.addMs + "ms) queue=" + (t1 - p.tIn) + "ms finish=" + (t2 - t1) + "ms jpeg=" + (t3 - t2) + "ms save=" + (t4 - t3)
-                    + "ms total=" + (t4 - p.t0) + "ms");
+            StringBuilder st = new StringBuilder();
+            for (int k = 0; k < 12; k++) st.append(k == 0 ? "" : " ").append(Core.nativeCamStage(k));
+            Log.i(TAG, "shot mode=" + p.rmode + " hdr=" + p.rhdr + " frames=" + p.got + " " + ow + "x" + oh + ": capture=" + (p.tIn - p.t0)
+                    + "ms (add=" + p.addMs + "ms) queue=" + (t1 - p.tIn) + "ms finish=" + (t2 - t1) + "ms thumb@" + (t2 - p.t0) + "ms jpeg=" + (t3 - t2)
+                    + "ms save=" + (t4 - t3) + "ms total=" + (t4 - p.t0) + "ms stages[" + st + "]");
         } catch (Throwable t) {
             Log.e(TAG, "picture lost", t);
             if (uri != null && p.out == null) {
@@ -1049,18 +1176,91 @@ final class Cam {
         });
     }
 
+    /** The APP1 segment: maker, model, software, time, upright orientation, pixel size. */
+    private static byte[] exif(long now, int w, int hgt) {
+        String time = new SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(new Date(now));
+        String[] text = {Build.MANUFACTURER, Build.MODEL, "iOS Shell Camera", time};
+        int[] tags = {0x010F, 0x0110, 0x0131, 0x0132};
+        int n0 = 6, ifd0 = 8, data = ifd0 + 2 + n0 * 12 + 4, len = data;
+        for (String t : text) len += t.length() + 1 + (t.length() + 1 & 1);
+        int sub = len;
+        len += 2 + 3 * 12 + 4 + 20;
+        ByteBuffer b = ByteBuffer.allocate(10 + len);
+        b.putShort((short) 0xFFE1).putShort((short) (len + 8)).put(new byte[] {'E', 'x', 'i', 'f', 0, 0});
+        int base = b.position();
+        b.putShort((short) 0x4D4D).putShort((short) 42).putInt(8).putShort((short) n0);
+        int at = data;
+        for (int k = 0; k < 2; k++) {
+            b.putShort((short) tags[k]).putShort((short) 2).putInt(text[k].length() + 1).putInt(at);
+            at += text[k].length() + 1 + (text[k].length() + 1 & 1);
+        }
+        b.putShort((short) 0x0112).putShort((short) 3).putInt(1).putShort((short) 1).putShort((short) 0);
+        for (int k = 2; k < 4; k++) {
+            b.putShort((short) tags[k]).putShort((short) 2).putInt(text[k].length() + 1).putInt(at);
+            at += text[k].length() + 1 + (text[k].length() + 1 & 1);
+        }
+        b.putShort((short) 0x8769).putShort((short) 4).putInt(1).putInt(sub).putInt(0);
+        for (String t : text) {
+            b.put(t.getBytes(java.nio.charset.StandardCharsets.US_ASCII)).put((byte) 0);
+            if ((t.length() + 1 & 1) != 0) b.put((byte) 0);
+        }
+        b.putShort((short) 3);
+        b.putShort((short) 0x9003).putShort((short) 2).putInt(20).putInt(sub + 2 + 3 * 12 + 4);
+        b.putShort((short) 0xA002).putShort((short) 4).putInt(1).putInt(w);
+        b.putShort((short) 0xA003).putShort((short) 4).putInt(1).putInt(hgt);
+        b.putInt(0).put(time.getBytes(java.nio.charset.StandardCharsets.US_ASCII)).put((byte) 0);
+        if (b.position() - base != len) throw new IllegalStateException("exif layout");
+        return b.array();
+    }
+
+    /** Slips the EXIF segment in behind the JPEG's first two bytes as the encoder writes them. */
+    private static final class ExifOut extends java.io.FilterOutputStream {
+        private byte[] app1;
+        private int seen;
+
+        ExifOut(OutputStream o, byte[] app1) {
+            super(o);
+            this.app1 = app1;
+        }
+
+        @Override
+        public void write(int v) throws java.io.IOException {
+            out.write(v);
+            if (app1 != null && ++seen == 2) {
+                out.write(app1);
+                app1 = null;
+            }
+        }
+
+        @Override
+        public void write(byte[] v, int off, int n) throws java.io.IOException {
+            while (app1 != null && n > 0) {
+                write(v[off++]);
+                n--;
+            }
+            out.write(v, off, n);
+        }
+    }
+
     // ───────────────────────── video ─────────────────────────
 
-    private MediaRecorder newRecorder(java.io.FileDescriptor fd, String path, int rot) throws java.io.IOException {
+    /**
+     * A recorder on the session's encoder surface. A time-lapse takes one frame in `speed` and a
+     * slow motion takes them all, both for a 30 fps file; neither has a sound track.
+     */
+    private MediaRecorder newRecorder(java.io.FileDescriptor fd, String path, int rot, int speed) throws java.io.IOException {
         MediaRecorder r = new MediaRecorder(ctx);
-        boolean audio = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        boolean audio = kind == K_VIDEO && ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        boolean f60 = kind == K_VIDEO && want60 && fps60 != null;
         if (audio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
         if (fd != null) r.setOutputFile(fd);
         else r.setOutputFile(path);
-        r.setVideoEncodingBitRate(videoSize.getHeight() >= 1080 ? 17_000_000 : 10_000_000);
-        r.setVideoFrameRate(30);
+        r.setVideoEncodingBitRate((videoSize.getHeight() >= 1080 ? 17_000_000 : 10_000_000) * (f60 ? 3 : 2) / 2);
+        r.setVideoFrameRate(f60 ? 60 : 30);
+        if (kind == K_LAPSE) r.setCaptureRate(30.0 / speed);
+        else if (hs) r.setCaptureRate(hsRecord.getUpper());
         r.setVideoSize(videoSize.getWidth(), videoSize.getHeight());
         r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
         if (audio) {
@@ -1074,14 +1274,16 @@ final class Cam {
         return r;
     }
 
-    void record(final int rot) {
+    /** Starts recording; `speed` is the time-lapse factor. */
+    void record(final int rot, final int speed) {
         h.post(() -> {
             if (session == null || !video || recording || recSurface == null) return;
             ContentResolver cr = ctx.getContentResolver();
             try {
                 long now = System.currentTimeMillis();
                 ContentValues cv = new ContentValues();
-                cv.put(MediaStore.Video.Media.DISPLAY_NAME, "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(now)) + "_RCAM.mp4");
+                cv.put(MediaStore.Video.Media.DISPLAY_NAME, "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(now))
+                        + (kind == K_LAPSE ? "_TL" : kind == K_SLOW ? "_SLOMO" : "") + "_RCAM.mp4");
                 cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
                 cv.put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/Camera");
                 cv.put(MediaStore.Video.Media.DATE_TAKEN, now);
@@ -1089,13 +1291,15 @@ final class Cam {
                 recUri = cr.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
                 if (recUri == null) throw new IllegalStateException("MediaStore refused the video");
                 recFd = cr.openFileDescriptor(recUri, "rw");
-                recorder = newRecorder(recFd.getFileDescriptor(), null, rot);
+                recorder = newRecorder(recFd.getFileDescriptor(), null, rot, speed);
                 recording = true;
                 paused = false;
+                hsN = hsClose = 0;
                 pb = previewBuilder();
                 apply(pb, false, false);
-                session.setRepeatingRequest(pb.build(), previewCb, h);
+                repeat();
                 recorder.start();
+                Log.i(TAG, "recording kind=" + kind + " " + videoSize + (hs ? " @ " + hsRecord : kind == K_LAPSE ? " x" + speed : ""));
                 main.post(() -> host.camRecording(1));
             } catch (Exception e) {
                 Log.e(TAG, "record", e);
@@ -1108,7 +1312,7 @@ final class Cam {
 
     void pauseRecording() {
         h.post(() -> {
-            if (!recording || recorder == null) return;
+            if (!recording || recorder == null || kind != K_VIDEO) return;
             try {
                 if (paused) recorder.resume();
                 else recorder.pause();
@@ -1135,13 +1339,17 @@ final class Cam {
             ok = false;
         }
         final Uri uri = recUri;
+        if (hs && hsN > 1) {
+            Log.i(TAG, "slow motion: " + hsN + " frames in " + (hsLast - hsFirst) / 1_000_000 + " ms from the sensor ("
+                    + hsN * 1_000_000_000L / Math.max(1, hsLast - hsFirst) + " fps, " + hsClose + " stamped under 4 ms apart), exposure " + exposureNs / 1000 + " us");
+        }
         dropRecording(!ok);
         if (session != null && device != null) {
             try {
                 pb = previewBuilder();
                 apply(pb, false, false);
-                session.setRepeatingRequest(pb.build(), previewCb, h);
-            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+                repeat();
+            } catch (CameraAccessException | RuntimeException e) {
                 Log.w(TAG, "preview after recording", e);
             }
         }
