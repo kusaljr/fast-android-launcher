@@ -12,17 +12,23 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 | :---: | :---: | :---: |
 | <img src="preview_home.png" width="240" alt="Home Screen with dynamic Clock and Digital Patro icons" /> | <img src="preview_lock.png" width="240" alt="iOS 26 Adaptive Liquid Glass Lock Screen" /> | <img src="preview_cc.png" width="240" alt="Liquid Glass Control Center" /> |
 
-### Spotlight, Control Panel & Fingerprint Glow
+### Dynamic Island (Calls, Music & Timers)
 
-| Spotlight Search | iOS Shell Settings | Fingerprint Unlock (Green) | Fingerprint Rejected (Red) |
+| Incoming Call | Music (Now Playing) | Music (Compact Pill) | Timer (Expanded) |
 | :---: | :---: | :---: | :---: |
-| <img src="screenshots/spotlight.png" width="190" alt="Spotlight Search" /> | <img src="screenshots/settings.png" width="190" alt="iOS Shell Settings Panel" /> | <img src="screenshots/fingerprint_unlock.png" width="190" alt="Green fingerprint unlock edge glow" /> | <img src="screenshots/fingerprint_reject.png" width="190" alt="Red fingerprint rejection edge glow and redacted notification" /> |
+| <img src="screenshots/dynamic_island_call.png" width="190" alt="Dynamic Island incoming call" /> | <img src="screenshots/dynamic_island_music.png" width="190" alt="Dynamic Island Now Playing music card" /> | <img src="screenshots/dynamic_island_music_pill.png" width="190" alt="Dynamic Island compact music pill" /> | <img src="screenshots/dynamic_island_expanded.png" width="190" alt="Dynamic Island expanded live timer" /> |
+
+### Spotlight & Control Panel
+
+| Spotlight Search | iOS Shell Settings |
+| :---: | :---: |
+| <img src="screenshots/spotlight.png" width="240" alt="Spotlight Search" /> | <img src="screenshots/settings.png" width="240" alt="iOS Shell Settings Panel" /> |
 
 ### Bundled Native Apps
 
-| Rust Camera | Calculator | Alarms | Alarm Editor |
-| :---: | :---: | :---: | :---: |
-| <img src="screenshots/camera.png" width="190" alt="Rust-processed Camera" /> | <img src="screenshots/calculator.png" width="190" alt="Scientific Calculator" /> | <img src="screenshots/clock_alarms.png" width="190" alt="Alarms list" /> | <img src="screenshots/clock_editor.png" width="190" alt="Alarm editor with weekday circles" /> |
+| Phone (Dialer) | Rust Camera | Calculator | Clock (Alarms) | Clock (Timer) |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="screenshots/phone.png" width="160" alt="Bundled Phone Dialer" /> | <img src="screenshots/camera.png" width="160" alt="Rust-processed Camera" /> | <img src="screenshots/calculator.png" width="160" alt="Scientific Calculator" /> | <img src="screenshots/clock_alarms.png" width="160" alt="Alarms list" /> | <img src="screenshots/clock_timer.png" width="160" alt="Clock Timer" /> |
 
 ## Features
 
