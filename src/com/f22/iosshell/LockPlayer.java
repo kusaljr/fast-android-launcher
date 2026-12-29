@@ -10,6 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Shader;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Handler;
@@ -209,6 +210,7 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
         baseTime = s == null ? 0 : s.getLastPositionUpdateTime();
         speed = s == null ? 0 : s.getPlaybackSpeed();
         shownSec = -1;
+        heard(mc, state);
     }
 
     private static String str(MediaMetadata m, String a, String b) {
@@ -260,12 +262,43 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
         }, "lock-art").start();
     }
 
+    // ───────────────────────── swiped away ─────────────────────────
+
+    /**
+     * The session the user swiped off the Lock Screen. It plays on and stays away, over songs and nights,
+     * until it is started again after a pause. The Island, which always listens, tells of that too.
+     */
+    private static MediaSession.Token cleared;
+    /** Since when the cleared session has been silent; 0 while it plays. */
+    private static long silentSince;
+    /** Players stop for a moment between two tracks: that is no pause. */
+    private static final long PAUSE_MS = 1500;
+
+    static void heard(MediaController c, int state) {
+        if (cleared == null || c == null || !cleared.equals(c.getSessionToken())) return;
+        boolean plays = state == PlaybackState.STATE_PLAYING;
+        long now = SystemClock.elapsedRealtime();
+        if (!plays) {
+            if (silentSince == 0 && state != PlaybackState.STATE_BUFFERING) silentSince = now;
+        } else {
+            if (silentSince != 0 && now - silentSince > PAUSE_MS) cleared = null;
+            silentSince = 0;
+        }
+    }
+
+    void dismiss() {
+        if (mc == null) return;
+        cleared = mc.getSessionToken();
+        silentSince = playing() ? 0 : SystemClock.elapsedRealtime();
+        check(true);
+    }
+
     private boolean playing() {
         return state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING;
     }
 
     private boolean wanted() {
-        if (mc == null || title.isEmpty()) return false;
+        if (mc == null || title.isEmpty() || mc.getSessionToken().equals(cleared)) return false;
         switch (state) {
             case PlaybackState.STATE_NONE:
             case PlaybackState.STATE_STOPPED:
@@ -360,8 +393,9 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
     // ───────────────────────── drawing ─────────────────────────
 
     /** Where LockScreenView wants it this frame. Out of sight, the wave stands still. */
-    void place(float y, float scale, float alpha) {
+    void place(float x, float y, float scale, float alpha) {
         boolean gone = alpha <= 0.01f;
+        setTranslationX(x);
         setTranslationY(y);
         setScaleX(scale);
         setScaleY(scale);

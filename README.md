@@ -56,7 +56,7 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Rust wallpaper depth effect:** Analyzes a subsampled copy of the current wallpaper off the UI thread (~1.5–5 ms), fits the clock height to the skyline/subject, adapts glass tint/rim/scrim, and caches only a few-KB `ALPHA_8` mask so foreground peaks cleanly overlap the clock base.
 - **Nepali + Gregorian date & bottom circular glass widgets:** Shows both calendars (`Tuesday, Dec 29 · १४ पुष`) above the clock and three circular Liquid Glass widgets above Flashlight & Camera (Battery + temperature, Next Alarm / Clock, Nepali date + month progress ring).
 - **Single-stack notifications & privacy:** Collapses resting notifications into one peeking stack and redacts sensitive/private content (messages, emails, OTPs, VoIP calls) while locked.
-- **Now Playing card:** Whatever is playing shows above the Flashlight and Camera buttons with its cover, the Island's wavy seek bar, and previous / pause / next, all usable without unlocking. Notifications and the clock make room for it.
+- **Now Playing card:** Whatever is playing shows above the Flashlight and Camera buttons with its cover, the Island's wavy seek bar, and previous / pause / next, all usable without unlocking. Notifications and the clock make room for it. Swiped aside it stays away, with the music playing on, until playback is started again.
 - **Private Mode** (iOS Shell settings): every notification in the Dynamic Island, Notification Center, and Lock Screen shows only its app, never the sender or the text, even while unlocked.
 
 ### Liquid Glass Shade & Dynamic Island

@@ -124,6 +124,9 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
     private final LockPlayer mPlayer;
     private final float[] mPlay = {0f, 0f};
     private float mPlayTarget;
+    /** How far it is swiped aside, and where that ends: back at 0, or off the screen. */
+    private final float[] mPlayX = {0f, 0f};
+    private float mPlayXTarget, mPlayXBase;
     private Bitmap mPlayerGlass;
     private float mPlayerHeight;
 
@@ -191,6 +194,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
     private static final int MODE_NC = 5;
     private static final int MODE_CC = 6;
     private static final int MODE_PLAYER = 7;
+    private static final int MODE_PLAYER_SWIPE = 8;
 
     private int mGestureMode = MODE_NONE;
     private int mActiveCardIndex = -1;
@@ -276,6 +280,10 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         if (now) {
             mPlay[0] = mPlayTarget;
             mPlay[1] = 0f;
+        }
+        if (mPlayTarget == 1f && mPlayXTarget != 0f) { // back after it was swiped away
+            mPlayXTarget = 0f;
+            if (mPlay[0] < 0.05f || now) mPlayX[0] = mPlayX[1] = 0f;
         }
         retargetClock();
         if (now) mClockRest[0] = mClockRestTarget;
@@ -760,6 +768,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         mClockRest[1] = 0f;
         mPlay[0] = mPlayTarget;
         mPlay[1] = 0f;
+        mPlayX[0] = mPlayX[1] = mPlayXTarget = 0f;
         invalidate();
     }
 
@@ -1182,12 +1191,16 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
     /** The player's glass, and the player onto it. Notification Center needs the room: it goes down and out. */
     private void drawPlayer(Canvas canvas, float dy, float alpha, float nc) {
         float p = mPlay[0], a = alpha * Math.max(0f, Math.min(1f, p)) * Math.max(0f, 1f - 2.5f * nc);
-        float scale = 0.94f + 0.06f * p;
-        dy = Math.round(dy + (1f - p) * dp(36f) + mNc[0] * dp(120f));
-        mPlayer.place(dy, scale, a);
+        // Swiped away it leaves sideways only, while the notifications already come down into its place.
+        float aside = Math.round(mPlayX[0]), in = mPlayXTarget != 0f ? 1f : p, scale = 0.94f + 0.06f * in;
+        if (mPlayXTarget != 0f) a = alpha * Math.max(0f, 1f - 2.5f * nc);
+        a *= Math.max(0f, 1f - 0.9f * Math.abs(aside) / mWidth);
+        if (Math.abs(aside) >= mWidth) a = 0f;
+        dy = Math.round(dy + (1f - in) * dp(36f) + mNc[0] * dp(120f));
+        mPlayer.place(aside, dy, scale, a);
         if (a <= 0.01f) return;
         if (mPlayerGlass == null) mPlayerGlass = renderGlass(mPlayerHeight);
-        float cx = mWidth * 0.5f, top = playerTop() + dy, half = mCardRect.width() * 0.5f, cut = mPlayerHeight * 0.5f * (1f - scale);
+        float cx = mWidth * 0.5f + aside, top = playerTop() + dy, half = mCardRect.width() * 0.5f, cut = mPlayerHeight * 0.5f * (1f - scale);
         mTmpRect.set(cx - half * scale, top + cut, cx + half * scale, top + mPlayerHeight - cut);
         drawFrost(canvas, mCardRadius * scale, a);
         int save = canvas.save();
@@ -1478,7 +1491,18 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
                     }
                     if (Math.hypot(dxTotal, dyTotal) <= mTouchSlop) return true;
                     mPlayer.release(false); // not a tap: a swipe like any other
-                    mGestureMode = Math.abs(dyTotal) > Math.abs(dxTotal) ? MODE_SWIPE_UNLOCK : MODE_NONE;
+                    if (Math.abs(dyTotal) > Math.abs(dxTotal)) {
+                        mGestureMode = MODE_SWIPE_UNLOCK;
+                    } else {
+                        mGestureMode = MODE_PLAYER_SWIPE;
+                        mPlayXBase = mPlayX[0] - dxTotal; // from here on, so without a jump
+                    }
+                }
+                if (mGestureMode == MODE_PLAYER_SWIPE) {
+                    mPlayX[0] = mPlayXBase + dxTotal;
+                    mPlayX[1] = 0f;
+                    invalidate();
+                    return true;
                 }
                 if (mGestureMode == MODE_SWIPE_UNLOCK && dyTotal > mTouchSlop && mUnlockSpring[0] < 1f) {
                     beginNc(y);
@@ -1546,6 +1570,17 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
                     if (!cancelled) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     if (!cancelled && mPlayer.onBody()) mHost.onOpenPlayer(mPlayer.controller());
                     mPlayer.release(!cancelled);
+                } else if (mGestureMode == MODE_PLAYER_SWIPE) {
+                    mPlayX[1] = vx;
+                    // Far enough, or thrown; not when the finger was already on its way back.
+                    boolean out = vx * mPlayX[0] > -300f * Math.abs(mPlayX[0])
+                            && (Math.abs(mPlayX[0]) > mWidth * 0.28f || vx * mPlayX[0] > 1300f * Math.abs(mPlayX[0]));
+                    if (!cancelled && out && mPlayX[0] != 0f) {
+                        mPlayXTarget = Math.signum(mPlayX[0]) * mWidth * 1.15f;
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        mPlayer.dismiss(); // the music plays on
+                    }
+                    startAnimation();
                 } else if (mGestureMode == MODE_NC) {
                     boolean tap = !cancelled && Math.abs(x - mDownX) < mTouchSlop && Math.abs(y - mDownY) < mTouchSlop;
                     Stack less = tap ? findShowLess(x, y) : null;
@@ -1808,6 +1843,16 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
             } else {
                 mPlay[0] = mPlayTarget;
                 mPlay[1] = 0f;
+            }
+        }
+
+        if (mGestureMode != MODE_PLAYER_SWIPE && (mPlayX[0] != mPlayXTarget || mPlayX[1] != 0f)) {
+            Core.lockSpring(mPlayX, mPlayXTarget, 400f, 36f, dt);
+            if (Math.abs(mPlayX[0] - mPlayXTarget) > 1.2f || Math.abs(mPlayX[1]) > 10f) {
+                keepRunning = true;
+            } else {
+                mPlayX[0] = mPlayXTarget;
+                mPlayX[1] = 0f;
             }
         }
 

@@ -921,6 +921,7 @@ final class Island implements Choreographer.FrameCallback {
         basePos = ps == null ? 0 : ps.getPosition();
         baseTime = ps == null ? 0 : ps.getLastPositionUpdateTime();
         speed = ps == null ? 0 : ps.getPlaybackSpeed();
+        LockPlayer.heard(mc, st);
     }
 
     private void read(MediaMetadata m) {
