@@ -237,4 +237,35 @@ final class Core {
         return nativeFormatDate(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1,
                 cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.DAY_OF_WEEK) - 1);
     }
+
+    // ───────────────────────── Camera (camera.rs) ─────────────────────────
+
+    /** A capture session: the frames of one shutter press. Free it with {@link #nativeCamFree}. */
+    static native long nativeCamNew();
+
+    static native void nativeCamFree(long session);
+
+    /**
+     * Copies the crop (cx, cy, cw, ch) of one YUV_420_888 image out of its direct plane buffers
+     * (row and pixel strides as the Image reports them); the Image can be closed on return.
+     * flags: 1 = stack (align to the first frame and add to the running sum right away, which
+     * is how Night, HDR and a 40 frame Astro capture all cost the same memory), 2 = also
+     * remove hot pixels (Astro). Without flags up to three frames are kept as they are: a
+     * single shot, or the EV bracket of HDR+. Returns the frames taken so far, or < 0.
+     */
+    static native int nativeCamAdd(long session, java.nio.ByteBuffer y, java.nio.ByteBuffer u, java.nio.ByteBuffer v,
+            int yStride, int uvStride, int uvPixel, int w, int h, int cx, int cy, int cw, int ch, int flags);
+
+    /**
+     * Merges the session and finishes it (noise reduction, portrait blur, tone, colour profile,
+     * sharpening) into out, an ARGB_8888 bitmap of the crop's size, turned upright.
+     * params = {mode (0 photo, 1 night, 2 portrait, 3 astro), hdr (0, 1, 2 = EV bracket),
+     * profile (0 Pixel Natural, 1 Vivid, 2 Leica Moody, 3 Monochrome), sharpness (0..2),
+     * rotation (clockwise degrees), mirror, faces, then left, top, right, bottom of each face as
+     * fractions of the frame}. Returns 1.
+     */
+    static native int nativeCamFinish(long session, float[] params, android.graphics.Bitmap out);
+
+    /** 0..100 through the finish that is running. */
+    static native int nativeCamProgress();
 }

@@ -26,7 +26,8 @@ cmd role add-role-holder android.app.role.HOME $P
 # Phone, Notes, Clock, Calculator (bundled): contacts and the call log, placing and answering
 # calls, exact alarms, and the default dialer role so calls arrive at the iOS call screen and
 # the Dynamic Island. Samsung's Phone stays installed; ./restore.sh hands the role back.
-for perm in READ_CONTACTS WRITE_CONTACTS READ_CALL_LOG WRITE_CALL_LOG CALL_PHONE READ_PHONE_STATE ANSWER_PHONE_CALLS POST_NOTIFICATIONS; do
+# Camera (bundled) needs the camera, and the microphone for video.
+for perm in READ_CONTACTS WRITE_CONTACTS READ_CALL_LOG WRITE_CALL_LOG CALL_PHONE READ_PHONE_STATE ANSWER_PHONE_CALLS POST_NOTIFICATIONS CAMERA RECORD_AUDIO; do
   pm grant $P android.permission.\$perm
 done
 appops set $P SCHEDULE_EXACT_ALARM allow

@@ -33,7 +33,7 @@ if [ "${SKIP_TESTS:-0}" != 1 ]; then
     && grep -E "^test result" "$OLDPWD/build/test.log" )
 fi
 
-echo "==> [2/8] Rust core (aarch64-linux-android, no_std, opt-level=z, LTO)"
+echo "==> [2/8] Rust core (aarch64-linux-android, no_std, opt-level=3, LTO)"
 ( cd rust_core && \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android33-clang" \
   cargo build --release --target aarch64-linux-android --quiet )

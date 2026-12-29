@@ -689,12 +689,17 @@ public final class HomeActivity extends Activity {
     /**
      * Once, on a layout made before they existed: the bundled Phone, Clock, Notes and Calculator
      * take the dock and Home Screen places of the stock apps they stand in for. The stock icons
-     * are not lost, they are re-added after the last app like anything newly installed.
+     * are not lost, they are re-added after the last app like anything newly installed. The
+     * Camera came later, so it is adopted under a flag of its own.
      */
     private void adoptBundled() {
-        if (prefs.getBoolean("bundled", false)) return;
-        String[][] map = {{"com.samsung.android.dialer/", ".PhoneActivity"}, {"com.sec.android.app.clockpackage/", ".ClockActivity"},
-                {"com.samsung.android.app.notes/", ".NotesActivity"}, {"com.sec.android.app.popupcalculator/", ".CalcActivity"}};
+        adopt("bundled", new String[][] {{"com.samsung.android.dialer/", ".PhoneActivity"}, {"com.sec.android.app.clockpackage/", ".ClockActivity"},
+                {"com.samsung.android.app.notes/", ".NotesActivity"}, {"com.sec.android.app.popupcalculator/", ".CalcActivity"}});
+        adopt("bundledCamera", new String[][] {{"com.sec.android.app.camera/", ".CameraActivity"}});
+    }
+
+    private void adopt(String flag, String[][] map) {
+        if (prefs.getBoolean(flag, false)) return;
         boolean any = false;
         for (String[] m : map) {
             final String ours = getPackageName() + "/" + m[1];
@@ -718,7 +723,7 @@ public final class HomeActivity extends Activity {
                 else slot.key = ours;
             }
         }
-        if (any) prefs.edit().putBoolean("bundled", true).apply();
+        if (any) prefs.edit().putBoolean(flag, true).apply();
     }
 
     private App find(String pkg) {

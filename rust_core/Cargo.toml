@@ -11,7 +11,9 @@ crate-type = ["cdylib"]
 panic = "abort"
 
 [profile.release]
-opt-level = "z"
+# 3, not "z": camera.rs runs 12 MP image loops that must vectorise (about twice as fast),
+# for some 80 KB of library. The APK stays far inside its 1 MB budget.
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

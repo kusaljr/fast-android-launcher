@@ -494,6 +494,9 @@ public final class LockActivity extends Activity
         Intent cam = new Intent(locked
                 ? MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE
                 : MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+        // The bundled Camera, by name: with the stock one installed too the action alone would
+        // put a chooser on the Lock Screen.
+        cam.setClass(this, CameraActivity.class);
         cam.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startCameraSafe(cam);
         if (mPreviewMode) finishCleanly();

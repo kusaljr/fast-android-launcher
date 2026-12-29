@@ -11,6 +11,7 @@
 mod apps;
 mod calc;
 mod calls;
+mod camera;
 mod home;
 mod island;
 mod lock;
