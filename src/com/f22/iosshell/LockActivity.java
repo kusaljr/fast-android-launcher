@@ -2,7 +2,6 @@ package com.f22.iosshell;
 
 import android.accessibilityservice.AccessibilityService;
 import android.app.Activity;
-import android.app.AlarmManager;
 import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
@@ -32,7 +31,6 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.telephony.SignalStrength;
 import android.telephony.TelephonyManager;
-import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
@@ -45,10 +43,7 @@ import android.view.WindowManager;
 import android.view.WindowMetrics;
 
 import java.lang.ref.WeakReference;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 
 public final class LockActivity extends Activity
         implements LockScreenView.Host, ShellNotifications.Callback {
@@ -75,6 +70,17 @@ public final class LockActivity extends Activity
     private boolean mResumed;
     private boolean mUnlockOnResume;
     private long mHomeAt;
+
+    /**
+     * Closes an instance that lies stopped below something, to be started anew: a task brought back is
+     * preceded by the system's old picture of it, a new one (thanks to our theme) by nothing.
+     */
+    static void retire() {
+        LockActivity a = sCurrent.get();
+        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        a.finishAndRemoveTask();
+        a.overridePendingTransition(0, 0);
+    }
 
     static void dismissIfShowing() {
         LockActivity a = sCurrent.get();
@@ -109,7 +115,6 @@ public final class LockActivity extends Activity
                     || Intent.ACTION_TIME_CHANGED.equals(action)
                     || Intent.ACTION_DATE_CHANGED.equals(action)) {
                 mView.updateTimeAndDate();
-                refreshAlarm();
                 refreshCellular();
             } else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
                 applyBatteryIntent(intent);
@@ -129,10 +134,29 @@ public final class LockActivity extends Activity
         }
     };
 
+    private final BroadcastReceiver mWallpaperReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (mView != null) mView.refreshLook();
+        }
+    };
+
     private void reclaimFromHome() {
-        if (SystemClock.uptimeMillis() - mHomeAt > 1000L || isFinishing() || !isKeyguardLocked()) return;
+        if (SystemClock.uptimeMillis() - mHomeAt > 1000L || isFinishing()) return;
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm == null || !pm.isInteractive()) return;
+        if (LockController.isCameraFromLock()) {
+            // This precedes the launch of Home, which hands over to us once the Camera is off the
+            // screen (HomeActivity.toLock). Here only in case another launcher is the Home app.
+            mHomeAt = 0L;
+            if (mView != null) {
+                mView.postDelayed(() -> {
+                    if (!mResumed && !isFinishing()) LockController.reclaimToLock(this);
+                }, 900L);
+            }
+            return;
+        }
+        if (!isKeyguardLocked()) return;
         mHomeAt = 0L;
         startActivity(new Intent(this, LockActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -148,6 +172,7 @@ public final class LockActivity extends Activity
 
         mUnlockOnResume = getIntent() != null && getIntent().getBooleanExtra(EXTRA_UNLOCK, false);
         registerReceiver(mHomeReceiver, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS));
+        registerReceiver(mWallpaperReceiver, new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED));
 
         configureWindow();
         resolveTorchCamera();
@@ -163,7 +188,6 @@ public final class LockActivity extends Activity
         configureInsetsController();
 
         refreshBattery();
-        refreshAlarm();
         ShellNotifications.setCallback(this);
         mView.setNotifications(ShellNotifications.getSnapshot());
     }
@@ -176,7 +200,10 @@ public final class LockActivity extends Activity
         mPreviewMode = intent.getBooleanExtra(EXTRA_PREVIEW, false);
         mUnlockOnResume = intent.getBooleanExtra(EXTRA_UNLOCK, false);
         dropSheet(); // the screen went off: no frame may come to run a closing animation
-        if (mView != null) mView.snapToRest();
+        if (mView != null) {
+            mView.snapToRest();
+            if (LockController.isCameraFromLock()) mView.prepareEntrance();
+        }
     }
 
     private void configureInsetsController() {
@@ -263,7 +290,11 @@ public final class LockActivity extends Activity
         showing = true;
         ShellService.lockChanged();
         // Covers a bouncer abandoned by switching the screen off, where no cancel callback arrives.
-        if (mView != null) mView.snapToRest();
+        if (mView != null) {
+            mView.snapToRest();
+            if (LockController.isCameraFromLock()) mView.prepareEntrance();
+            mView.refreshLook(); // a wallpaper set while no broadcast could reach us
+        }
         if (mCameraManager != null) {
             try {
                 mCameraManager.registerTorchCallback(mTorchCallback, null);
@@ -275,6 +306,8 @@ public final class LockActivity extends Activity
     protected void onResume() {
         super.onResume();
         mResumed = true;
+        LockController.onCameraReturned();
+        mView.postDelayed(mEnter, 450); // if nothing below reports the window
         if (mUnlockOnResume) {
             mUnlockOnResume = false;
             // The keyguard is still animating back to occluded and drops requests made meanwhile.
@@ -295,14 +328,24 @@ public final class LockActivity extends Activity
         if (mView != null) {
             mView.updateTimeAndDate();
             refreshBattery();
-            refreshAlarm();
             refreshCellular();
             mView.setNotifications(ShellNotifications.getSnapshot());
         }
     }
 
+    private final Runnable mEnter = () -> {
+        if (mView != null) mView.enter();
+    };
+
+    @Override
+    public void onEnterAnimationComplete() {
+        super.onEnterAnimationComplete();
+        if (mResumed) mEnter.run();
+    }
+
     @Override
     protected void onPause() {
+        mView.removeCallbacks(mEnter);
         mResumed = false;
         reclaimFromHome();
         if (mReceiversRegistered) {
@@ -328,9 +371,11 @@ public final class LockActivity extends Activity
         ShellService.lockChanged();
         ShellService.gpuIdle();
         // Left behind on an unlocked phone (Home within the lock grace period, or a preview): nothing
-        // will broadcast USER_PRESENT, so free everything now. Screen-off also stops us; keep that one.
+        // will broadcast USER_PRESENT, so free everything now. Screen-off also stops us; keep that one,
+        // and keep alive while Camera was launched from this Lock Screen so closing it returns here.
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        if (pm != null && pm.isInteractive() && !isKeyguardLocked() && !isChangingConfigurations()) {
+        if (pm != null && pm.isInteractive() && !isKeyguardLocked()
+                && !LockController.isCameraFromLock() && !isChangingConfigurations()) {
             finishCleanly();
         }
     }
@@ -344,6 +389,7 @@ public final class LockActivity extends Activity
     protected void onDestroy() {
         dropSheet();
         unregisterReceiver(mHomeReceiver);
+        unregisterReceiver(mWallpaperReceiver);
         if (sCurrent.get() == this) {
             sCurrent = new WeakReference<>(null);
             showing = false;
@@ -441,20 +487,23 @@ public final class LockActivity extends Activity
     @Override
     public void onLaunchCamera() {
         // Locked: the secure camera runs over the keyguard without a PIN and cannot see old photos.
-        // We stay underneath and are back in front when it closes.
+        // We stay underneath (even during the lock grace period or without a PIN) so closing the
+        // camera — via Back or swiping Home — returns to the Lock Screen rather than Home.
         boolean locked = isKeyguardLocked();
+        if (!mPreviewMode) LockController.onCameraLaunched();
         Intent cam = new Intent(locked
                 ? MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE
                 : MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
         cam.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startCameraSafe(cam);
-        if (!locked) finishCleanly();
+        if (mPreviewMode) finishCleanly();
     }
 
     private void startCameraSafe(Intent cam) {
         try {
             startActivity(cam);
         } catch (Throwable t) {
+            LockController.onCameraReturned();
             Log.e("IosLock", "No camera for " + cam.getAction(), t);
         }
     }
@@ -719,28 +768,12 @@ public final class LockActivity extends Activity
         int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
         int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-        int temp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300);
         int pct = (level >= 0 && scale > 0) ? Math.round((level * 100f) / scale) : 100;
         boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
                 || status == BatteryManager.BATTERY_STATUS_FULL;
         if (mView != null) {
-            mView.updateBattery(pct, charging, temp);
+            mView.updateBattery(pct, charging);
         }
-    }
-
-    private void refreshAlarm() {
-        if (mView == null) return;
-        try {
-            AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
-            AlarmManager.AlarmClockInfo info = am != null ? am.getNextAlarmClock() : null;
-            if (info != null && info.getTriggerTime() > 0L) {
-                String pattern = DateFormat.is24HourFormat(this) ? "EEE HH:mm" : "EEE h:mm a";
-                SimpleDateFormat fmt = new SimpleDateFormat(pattern, Locale.US);
-                mView.updateAlarm(fmt.format(new Date(info.getTriggerTime())), true);
-                return;
-            }
-        } catch (Throwable ignored) {}
-        mView.updateAlarm("Nepal · +05:45", false);
     }
 
     private void finishCleanly() {

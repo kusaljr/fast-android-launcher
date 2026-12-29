@@ -101,6 +101,26 @@ final class Core {
     /** Equalizer / waveform bar heights (0..1) at time t; energy 1 playing, 0 flat. */
     static native void nativeBars(float t, float energy, float[] out);
 
+    // ───────────────────────── calls in other apps (calls.rs) ─────────────────────────
+
+    static final int CALL_CATEGORY = 1, CALL_LIVE = 2, CALL_FULL = 4, CALL_ANSWER = 8, CALL_DECLINE = 16, CALL_END = 32;
+
+    /**
+     * Reads a notification: 0 no call, else 1 ringing / 2 under way, plus the 1-based index of the
+     * button that answers << 4, declines << 8, hangs up << 12. flags: CALL_*.
+     */
+    static native int nativeCallNote(int style, int flags, String[] buttons);
+
+    /**
+     * One frame of the incoming call screen. state is 7 floats, {knob, velocity, ...}; drag is the knob
+     * under the finger, or -1. out = {knob, hintAlpha, shimmer, ring1, alpha1, ring2, alpha2,
+     * contentAlpha, contentRise, taken}. Returns 1 while a spring moves.
+     */
+    static native int nativeCallFrame(float[] state, float drag, int taken, float dt, float[] out);
+
+    /** 1 if letting go of the knob here answers. */
+    static native int nativeCallRelease(float knob, float velocity);
+
     // ───────────────────────── Liquid Glass shade (shade.rs) ─────────────────────────
 
     static final int N_EL = 20, MAXN = 24, MAXS = 64;
@@ -181,13 +201,27 @@ final class Core {
     /** out = {contentAlpha, contentScale, cardParallax, scrimFade, controlsAlpha}. */
     static native void nativeSwipeChoreography(float progress, float[] out);
 
-    /** Rectangle with superellipse corners as x0,y0,x1,y1,..., clockwise. */
-    static native float[] nativeRoundSquircle(float left, float top, float right, float bottom,
-            float radius, float exponent, int samplesPerCorner);
-
     /** See lock.rs for the array layouts. */
-    static native float nativeLayoutCards(float[] in, int apps, int rest, float p, float scroll,
+    static native float nativeLayoutCards(float[] in, int apps, float p, float scroll,
             float restBottom, float listTop, float cardH, float gap, float peek, float header, float[] out);
+
+    /**
+     * Reads a small copy of the wallpaper: finds the skyline, fits the clock's height to it and masks
+     * the subject in front of it. top, left, right bound the clock as fractions. For out see
+     * {@link LockWall}; the return value is the number of mask rows, 0 for no depth effect.
+     */
+    static native int nativeWallpaper(int[] argb, int w, int h, float top, float left, float right,
+            float[] out, byte[] mask);
+
+    /** Clock bottom above a resting deck of that many cards, nc of the way to compact. */
+    static native float nativeClockBottom(int cards, float full, float compact,
+            float restBottom, float cardH, float gap, float peek, float nc);
+
+    /**
+     * Outlines of the tall clock around x = 0, y = 0..h, as a command stream (see Pen in lock.rs) of at
+     * most 512 floats led by the stroke weight. pad keeps a leading zero. Returns its length.
+     */
+    static native int nativeClock(int hour, int minute, int pad, float maxW, float h, float[] out);
 
     /** One frame of list momentum on state = {position, velocity}, in place. */
     static native void nativeScrollStep(float[] state, float max, float dt);

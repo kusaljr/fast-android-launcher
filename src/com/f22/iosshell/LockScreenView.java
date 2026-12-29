@@ -2,11 +2,16 @@ package com.f22.iosshell;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -38,9 +43,11 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         boolean onControlCenterTouch(MotionEvent event);
     }
 
-    /** App stacks shown before Notification Center is pulled down. */
-    private static final int REST_STACKS = 4;
     private static final int MAX_CARDS = ShellNotifications.MAX_ITEMS;
+    /** How much of the cards behind the front one shows, dp. */
+    private static final float PEEK = 7f;
+    /** Until the wallpaper has been read; laid out like {@link LockWall#v}. */
+    private static final float[] DEFAULT_LOOK = {0.43f, 0f, 0f, 1f, 240f, 245f, 255f, 0.66f, 0.82f, 0.95f, 0.85f, 0.10f, 0.45f};
 
     private final Host mHost;
     private final float mDensity;
@@ -54,13 +61,11 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private int mBottomInset;
 
     // State data
-    private String mTimeStr = "12:00";
+    private int mHour = 12, mMinute;
+    private boolean mIs24 = true;
     private String mDateStr = "";
     private int mBatteryPct = 100;
-    private int mBatteryTempC = 30;
     private boolean mCharging = false;
-    private String mAlarmText = "Nepal · +05:45";
-    private boolean mHasAlarm = false;
     private boolean mTorchOn = false;
 
     private final List<ShellNotifications.NotifItem> mNotifs = new ArrayList<>();
@@ -82,7 +87,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private final RectF mCardRect = new RectF();
     /** The card's glass (shadow, fill, sheen, rim) drawn once: a frame then costs one quad per card. */
     private Bitmap mCardGlass;
-    private static final int GLASS_PAD = 2;
+    private int mGlassPad;
 
     /** One app's notifications: `count` cards from `start` in mNotifs. */
     private static final class Stack {
@@ -108,6 +113,8 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private float mScrollBase;
     private float mDragY0;
     private boolean mNcWasOpen;
+    /** The deck is being pulled up rather than down; both open Notification Center. */
+    private boolean mPullUp;
 
     // Status bar
     private String mCarrier = "";
@@ -115,14 +122,37 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private int mWifiBars = 0;
 
     // Layout geometry (rebuilt only in onSizeChanged / layoutCards)
-    private final RectF mBatteryRect = new RectF();
-    private final RectF mAlarmRect = new RectF();
-    private final Path mBatteryPath = new Path();
-    private final Path mAlarmPath = new Path();
     private final Path mIconClipPath = new Path();
     private final RectF mTmpRect = new RectF();
     private final RectF mTorchRect = new RectF();
     private final RectF mCameraRect = new RectF();
+
+    // The clock. Its outline is rebuilt (into the same paths) only when the time or height changes.
+    /** Horizontal strokes are this much lighter than the stems, as in any well-cut typeface. */
+    private static final float SQUASH = 0.88f;
+    private static final float CLOCK_WIDTH = 0.88f; // of the screen
+    private final Path mClockPath = new Path();
+    private final Path mPart = new Path();
+    private final Path mPartFill = new Path();
+    private final float[] mClockOps = new float[512];
+    private float mClockBuiltH = -1f;
+    private float mClockTop, mClockCompact;
+    /** Where the clock ends above the resting notifications: springs when they or the wallpaper change. */
+    private final float[] mClockRest = {0f, 0f};
+    private float mClockRestTarget;
+    private LockWall mLook;
+    private int mMaskTop, mMaskEnd;
+    private Shader mClockShader, mClockRimShader;
+    private final Matrix mMatrix = new Matrix();
+    private final Paint mClockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mClockRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mClockShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mClockPen = new Paint();
+    private final Paint mMaskPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    // Round glass: the Home Screen's blurred wallpaper behind it when there is one
+    private Bitmap mFrost;
+    private final Paint mFrostPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     // Spring state (pos, vel)
     private final float[] mUnlockSpring = {0f, 0f}; // 0..mHeight (positive = dragged up)
@@ -133,6 +163,10 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private float mTorchScaleTarget = 1f;
     private final float[] mCameraScaleSpring = {1f, 0f};
     private float mCameraScaleTarget = 1f;
+
+    // Coming back from the Camera, everything settles onto the wallpaper: 0 not there yet .. 1 at rest
+    private final float[] mEntrance = {1f, 0f};
+    private boolean mEntering;
 
     private final float[] mChoreography = new float[5];
     private final float[] mSpringTmp = new float[2];
@@ -163,21 +197,15 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private final Paint mScrimPaint = new Paint();
     private final Paint mGlassFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mGlassRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mGlassSheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mCircleActivePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mHaloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mGlyphFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mRingBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mRingFgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mHomeBarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
     private final TextPaint mDatePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint mClockPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint mWidgetTitlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint mWidgetSubPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint mNotifTitlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint mNotifBodyPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint mNotifTimePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -186,12 +214,9 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private String mBatteryStr = "100";
     private final TextPaint mHintPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
 
-    private Shader mWidgetFillShader;
-    private Shader mWidgetRimShader;
     private Shader mCircleFillShader;
     private Shader mCircleRimShader;
 
-    private float mClockBaselineY;
     private float mDateBaselineY;
     private float mLockCenterY;
     private float mHomeBarY;
@@ -231,12 +256,6 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         mGlassFillPaint.setStyle(Paint.Style.FILL);
         mGlassRimPaint.setStyle(Paint.Style.STROKE);
         mGlassRimPaint.setStrokeWidth(Math.max(1f, dp(0.95f)));
-        mGlassSheenPaint.setStyle(Paint.Style.STROKE);
-        mGlassSheenPaint.setStrokeWidth(Math.max(1f, dp(0.8f)));
-        mGlassSheenPaint.setColor(0x36FFFFFF);
-
-        mShadowPaint.setStyle(Paint.Style.FILL);
-        mShadowPaint.setColor(0x28000000);
 
         mCircleActivePaint.setStyle(Paint.Style.FILL);
         mCircleActivePaint.setColor(0xECFFFFFF);
@@ -247,38 +266,27 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
         mGlyphFillPaint.setStyle(Paint.Style.FILL);
 
-        mRingBgPaint.setStyle(Paint.Style.STROKE);
-        mRingBgPaint.setStrokeWidth(dp(2.6f));
-        mRingBgPaint.setColor(0x40FFFFFF);
-
-        mRingFgPaint.setStyle(Paint.Style.STROKE);
-        mRingFgPaint.setStrokeWidth(dp(2.6f));
-        mRingFgPaint.setStrokeCap(Paint.Cap.ROUND);
-
         mHomeBarPaint.setStyle(Paint.Style.FILL);
         mHomeBarPaint.setColor(0xD2FFFFFF);
 
         mDatePaint.setTypeface(sansMed);
         mDatePaint.setColor(0xEBFFFFFF);
-        mDatePaint.setTextSize(sp(17.5f));
+        mDatePaint.setTextSize(sp(19f));
         mDatePaint.setTextAlign(Paint.Align.CENTER);
         mDatePaint.setLetterSpacing(0.01f);
 
-        mClockPaint.setTypeface(sansBold);
-        mClockPaint.setColor(0xF6FFFFFF);
-        mClockPaint.setTextSize(sp(88f));
-        mClockPaint.setTextAlign(Paint.Align.CENTER);
-        mClockPaint.setLetterSpacing(-0.03f);
-        mClockPaint.setFontFeatureSettings("tnum");
+        mClockPen.setStyle(Paint.Style.STROKE);
+        mClockPen.setStrokeJoin(Paint.Join.MITER);
+        mClockRimPaint.setStyle(Paint.Style.STROKE);
+        mClockRimPaint.setStrokeWidth(dp(1.15f));
+        mClockShadowPaint.setStyle(Paint.Style.STROKE);
+        mClockShadowPaint.setStrokeWidth(dp(3f));
+        mMaskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
 
         mWidgetTitlePaint.setTypeface(sansBold);
         mWidgetTitlePaint.setColor(0xF2FFFFFF);
         mWidgetTitlePaint.setTextSize(sp(13f));
         mWidgetTitlePaint.setFontFeatureSettings("tnum");
-
-        mWidgetSubPaint.setTypeface(sansMed);
-        mWidgetSubPaint.setColor(0xC2FFFFFF);
-        mWidgetSubPaint.setTextSize(sp(11f));
 
         mNotifTitlePaint.setTypeface(sansBold);
         mNotifTitlePaint.setColor(0xF5FFFFFF);
@@ -319,32 +327,141 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
     void updateTimeAndDate() {
         Calendar cal = Calendar.getInstance();
+        mIs24 = android.text.format.DateFormat.is24HourFormat(getContext());
         int h = cal.get(Calendar.HOUR_OF_DAY);
-        int m = cal.get(Calendar.MINUTE);
-        int h12 = h % 12;
-        if (h12 == 0) h12 = 12;
-        // Authentic clean iOS 24h/12h style — use 12h with leading zero suppressed or 24h.
-        // Android locale default: use 24h if 24-hour format enabled, else 12h.
-        boolean is24 = android.text.format.DateFormat.is24HourFormat(getContext());
-        int displayH = is24 ? h : h12;
-        mTimeStr = (displayH < 10 && is24 ? "0" : "") + displayH + ":" + (m < 10 ? "0" : "") + m;
-        mDateStr = Core.formatDateNow();
+        mHour = mIs24 ? h : h % 12 == 0 ? 12 : h % 12;
+        mMinute = cal.get(Calendar.MINUTE);
+        mClockBuiltH = -1f;
+        mDateStr = Core.formatDateNow(); // "Tuesday, Dec 29 · १४ पुष"
         prepareText();
         invalidate();
     }
 
-    void updateBattery(int pct, boolean charging, int tempTenthsC) {
+    void updateBattery(int pct, boolean charging) {
         mBatteryPct = Math.max(0, Math.min(100, pct));
         mBatteryStr = String.valueOf(mBatteryPct);
         mCharging = charging;
-        mBatteryTempC = Math.round(tempTenthsC / 10f);
         invalidate();
     }
 
-    void updateAlarm(String label, boolean hasAlarm) {
-        mHasAlarm = hasAlarm;
-        mAlarmText = label != null && !label.isEmpty() ? label : "Nepal · +05:45";
+    /** Re-reads the wallpaper if it is not the one we already know. */
+    void refreshLook() {
+        if (mWidth <= 0 || mHeight <= 0) return;
+        float margin = (1f - CLOCK_WIDTH) * 0.5f;
+        LockWall.load(getContext(), mWidth, mHeight, mClockTop / mHeight, margin, 1f - margin, this::setLook);
+    }
+
+    private void setLook(LockWall look) {
+        setFrost(look.frost);
+        if (look == mLook && mClockShader != null) return;
+        mLook = look;
+        float[] v = look.v;
+        mMaskTop = Math.round(v[LockWall.MASK_TOP] * mHeight);
+        mMaskEnd = Math.round(v[LockWall.MASK_END] * mHeight);
+        buildClockPaints();
+        retargetClock();
         invalidate();
+    }
+
+    private void setFrost(Bitmap b) {
+        if (b == mFrost) return;
+        mFrost = b;
+        if (b != null) {
+            BitmapShader s = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            mMatrix.setScale((float) mWidth / b.getWidth(), (float) mHeight / b.getHeight());
+            s.setLocalMatrix(mMatrix);
+            mFrostPaint.setShader(s);
+        }
+        invalidate();
+    }
+
+    private static int glass(float[] v, float alpha) {
+        return Color.argb(Math.round(255f * alpha), Math.round(v[LockWall.TINT]),
+                Math.round(v[LockWall.TINT + 1]), Math.round(v[LockWall.TINT + 2]));
+    }
+
+    /** Unit gradients, stretched over the clock by a matrix whenever its height changes. */
+    private void buildClockPaints() {
+        float[] v = mLook != null ? mLook.v : DEFAULT_LOOK;
+        float foot = v[LockWall.GLASS + 2];
+        mClockShader = new LinearGradient(0f, 0f, 0f, 1f,
+                new int[]{glass(v, v[LockWall.GLASS]), glass(v, v[LockWall.GLASS + 1]), glass(v, foot), glass(v, foot * 0.92f), glass(v, foot * 0.66f)},
+                new float[]{0f, 0.42f, 0.70f, 0.84f, 1f}, Shader.TileMode.CLAMP);
+        int rim = Math.round(255f * v[LockWall.RIM]);
+        mClockRimShader = new LinearGradient(0f, 0f, 1f, 1f,
+                new int[]{Color.argb(rim, 255, 255, 255), Color.argb(Math.round(rim * 0.35f), 255, 255, 255),
+                        Color.argb(Math.round(rim * 0.55f), 255, 255, 255), Color.argb(Math.round(rim * 0.2f), 255, 255, 255)},
+                new float[]{0f, 0.4f, 0.7f, 1f}, Shader.TileMode.CLAMP);
+        mClockPaint.setShader(mClockShader);
+        mClockRimPaint.setShader(mClockRimShader);
+        mClockBuiltH = -1f; // the gradients need their matrices
+    }
+
+    /** Lets the clock spring to the height that the wallpaper and the notifications now leave it. */
+    private void retargetClock() {
+        if (mHeight <= 0) return;
+        layoutCards();
+        float full = (mLook != null ? mLook.v : DEFAULT_LOOK)[LockWall.BOTTOM] * mHeight;
+        mClockRestTarget = Core.nativeClockBottom(mNotifs.size(), full, mClockCompact,
+                mCardBottomLimit, mCardHeight, mCardGap, dp(PEEK), 0f);
+        if (mClockRest[0] == 0f || !isShown()) {
+            mClockRest[0] = mClockRestTarget;
+            mClockRest[1] = 0f;
+        } else {
+            startAnimation();
+        }
+    }
+
+    /** Rebuilds the digits' outline for a clock ending at {@code bottom}. No Java allocation. */
+    private void buildClock(float bottom) {
+        float h = Math.round(bottom - mClockTop);
+        if (h == mClockBuiltH) return;
+        mClockBuiltH = h;
+        final float[] a = mClockOps;
+        int n = Core.nativeClock(mHour, mMinute, mIs24 ? 1 : 0, mWidth * CLOCK_WIDTH, h / SQUASH, a);
+        mClockPen.setStrokeWidth(a[0]);
+        mClockPath.rewind();
+        mPart.rewind();
+        boolean stroked = false;
+        for (int i = 1; i < n; ) {
+            switch ((int) a[i]) {
+                case 0: mPart.moveTo(a[i + 1], a[i + 2]); i += 3; break;
+                case 1: mPart.lineTo(a[i + 1], a[i + 2]); i += 3; break;
+                case 2: mPart.cubicTo(a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5], a[i + 6]); i += 7; break;
+                case 3: mPart.close(); i++; break;
+                case 4: // round once squashed
+                    mPart.addOval(a[i + 1] - a[i + 3], a[i + 2] - a[i + 3] / SQUASH,
+                            a[i + 1] + a[i + 3], a[i + 2] + a[i + 3] / SQUASH, Path.Direction.CW);
+                    i += 4;
+                    break;
+                default:
+                    addPart(stroked);
+                    stroked = a[i++] == 5f;
+                    break;
+            }
+        }
+        addPart(stroked);
+        mMatrix.setScale(1f, SQUASH);
+        mMatrix.postTranslate(mWidth * 0.5f, mClockTop);
+        mClockPath.transform(mMatrix);
+
+        mMatrix.setScale(mWidth, h);
+        mMatrix.postTranslate(0f, mClockTop);
+        mClockShader.setLocalMatrix(mMatrix);
+        mClockRimShader.setLocalMatrix(mMatrix);
+    }
+
+    /** Merged rather than appended, so the rim follows the digit and not the strokes it is made of. */
+    private void addPart(boolean stroked) {
+        if (mPart.isEmpty()) return;
+        Path p = mPart;
+        if (stroked) {
+            mPartFill.rewind();
+            mClockPen.getFillPath(mPart, mPartFill);
+            p = mPartFill;
+        }
+        if (!mClockPath.op(p, Path.Op.UNION)) mClockPath.addPath(p);
+        mPart.rewind();
     }
 
     void setCellular(String carrier, int bars) {
@@ -403,6 +520,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         }
         if (mGestureMode == MODE_CARD && mActiveCardIndex < 0) mGestureMode = MODE_NONE;
         prepareText();
+        retargetClock();
         invalidate();
     }
 
@@ -415,7 +533,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             mStacks.get(g).topBefore = mLayout[MAX_CARDS * 3 + g] + mStacks.get(g).shift[0];
         }
         for (int i = 0; i < mNotifs.size(); i++) {
-            m.put(mNotifs.get(i).key, new float[]{cardTop(i), mShiftVel[i], mLayout[i * 3 + 2] * mEnter[i],
+            m.put(mNotifs.get(i).key, new float[]{cardTop(i), mShiftVel[i], Math.max(mLayout[i * 3 + 2] * mEnter[i], reveal(i)),
                     mCardSwipeX[i], mCardSwipeVel[i], mCardSwipeTarget[i]});
         }
         return m;
@@ -447,6 +565,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             ShellNotifications.dismiss(it.key);
         }
         mNotifs.removeAll(gone);
+        mNotifs.sort((x, y) -> Long.compare(y.postTime, x.postTime)); // another app may lead now
         regroup();
         restoreCards(before);
         for (int i = 0; i < mNotifs.size(); i++) { // e.g. the ongoing one left of a cleared stack
@@ -455,6 +574,19 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             if (front && dismissable(i).isEmpty()) mCardSwipeTarget[i] = 0f;
         }
         prepareText();
+        retargetClock();
+    }
+
+    /** The card that fronts the resting deck once the present one is gone: the newest left, of any app. */
+    private int nextUp() {
+        int other = mStacks.get(0).count;
+        if (other == 1 || other >= mNotifs.size()) return 1;
+        return mNotifs.get(1).postTime >= mNotifs.get(other).postTime ? 1 : other;
+    }
+
+    /** How far card i is uncovered by the front of the resting deck being swiped off it. */
+    private float reveal(int i) {
+        return i > 0 && mNc[0] < 0.01f && mCardSwipeX[0] != 0f && i == nextUp() ? Math.min(1f, Math.abs(mCardSwipeX[0]) / (mWidth * 0.3f)) : 0f;
     }
 
     private float cardTop(int i) {
@@ -470,8 +602,9 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             mTimes[i] = formatRelativeTime(now - it.postTime);
             mTitles[i] = TextUtils.ellipsize(it.title, mNotifTitlePaint,
                     Math.max(20f, textW - mNotifTimePaint.measureText(mTimes[i]) - dp(8f)), TextUtils.TruncateAt.END);
+            float more = i == 0 && mNotifs.size() > 1 ? dp(60f) : i == stackOf(i).start && stackOf(i).count > 1 ? dp(28f) : 0f;
             mBodies[i] = TextUtils.ellipsize(it.text.isEmpty() ? it.appName : it.text, mNotifBodyPaint,
-                    Math.max(20f, textW - (i == stackOf(i).start && stackOf(i).count > 1 ? dp(28f) : 0f)), TextUtils.TruncateAt.END);
+                    Math.max(20f, textW - more), TextUtils.TruncateAt.END);
         }
     }
 
@@ -501,8 +634,8 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             mLayoutIn[g * 2] = mStacks.get(g).count;
             mLayoutIn[g * 2 + 1] = mStacks.get(g).fan[0];
         }
-        mListEnd = Core.nativeLayoutCards(mLayoutIn, mStacks.size(), REST_STACKS, mNc[0], mScroll[0],
-                mCardBottomLimit, mListTop, mCardHeight, mCardGap, dp(7f), dp(30f), mLayout);
+        mListEnd = Core.nativeLayoutCards(mLayoutIn, mStacks.size(), mNc[0], mScroll[0],
+                mCardBottomLimit, mListTop, mCardHeight, mCardGap, dp(PEEK), dp(30f), mLayout);
     }
 
     private Stack stackOf(int card) {
@@ -527,9 +660,36 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         startAnimation();
     }
 
+    /** About to be uncovered by the Camera: stay off the wallpaper until {@link #enter}. */
+    void prepareEntrance() {
+        mEntering = false;
+        mEntrance[0] = mEntrance[1] = 0f;
+        applyEntrance();
+    }
+
+    void enter() {
+        if (mEntrance[0] >= 1f || mEntering) return;
+        mEntering = true;
+        startAnimation();
+    }
+
+    private void applyEntrance() {
+        float p = Math.max(0f, Math.min(1f, mEntrance[0])), scale = 1.06f - 0.06f * mEntrance[0];
+        // One texture while it lasts, so overlapping glass fades as a whole.
+        int layer = p < 1f ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE;
+        if (getLayerType() != layer) setLayerType(layer, null);
+        setAlpha(p);
+        setScaleX(scale);
+        setScaleY(scale);
+    }
+
     /** Back to the resting layout with no animation, for when we are off screen. */
     void snapToRest() {
         stopAnimation();
+        mEntering = false;
+        mEntrance[0] = 1f;
+        mEntrance[1] = 0f;
+        applyEntrance();
         mGestureMode = MODE_NONE;
         mUnlockDismissing = false;
         mUnlockTarget = 0f;
@@ -540,6 +700,8 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         mNc[0] = mNc[1] = mNcTarget = 0f;
         for (Stack s : mStacks) s.fan[0] = s.fan[1] = s.target = 0f;
         mScroll[0] = mScroll[1] = 0f;
+        mClockRest[0] = mClockRestTarget;
+        mClockRest[1] = 0f;
         invalidate();
     }
 
@@ -551,6 +713,8 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         }
         mIcons.clear();
         mCardGlass = null;
+        mFrost = null;
+        mFrostPaint.setShader(null);
         mNotifs.clear();
     }
 
@@ -568,45 +732,23 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         float top = Math.max(mTopInset, dp(22f));
         float bot = Math.max(mBottomInset, dp(12f));
 
-        // Subtle vignette scrim so white iOS typography pops on any wallpaper
+        // Subtle vignette so white type holds on any wallpaper; the wallpaper decides how strong
         mScrimPaint.setShader(new LinearGradient(
                 0f, 0f, 0f, mHeight,
-                new int[]{0x70060912, 0x26060912, 0x0C060912, 0x3A060912, 0x7A060912},
+                new int[]{0x78060912, 0x3C060912, 0x10060912, 0x38060912, 0x80060912},
                 new float[]{0f, 0.22f, 0.48f, 0.78f, 1f},
                 Shader.TileMode.CLAMP));
 
-        // Hero upper third
-        mLockCenterY = top + dp(24f);
-        mDateBaselineY = mLockCenterY + dp(38f);
-        mClockBaselineY = mDateBaselineY + dp(84f);
-
-        // Compact Liquid Glass Widgets Row
-        float widgetY = mClockBaselineY + dp(20f);
-        float widgetH = dp(46f);
-        float widgetGap = dp(10f);
-        float batW = dp(116f);
-        float alarmW = dp(138f);
-        float totalW = batW + widgetGap + alarmW;
-        float startX = (mWidth - totalW) * 0.5f;
-
-        mBatteryRect.set(startX, widgetY, startX + batW, widgetY + widgetH);
-        mAlarmRect.set(startX + batW + widgetGap, widgetY, startX + batW + widgetGap + alarmW, widgetY + widgetH);
-        float widgetR = widgetH * 0.48f;
-        buildSquirclePath(mBatteryPath, mBatteryRect, widgetR, 4.2f, 8);
-        buildSquirclePath(mAlarmPath, mAlarmRect, widgetR, 4.2f, 8);
-
-        mWidgetFillShader = new LinearGradient(
-                0f, widgetY, 0f, widgetY + widgetH,
-                0x6C1A202E, 0x4E0F141E, Shader.TileMode.CLAMP);
-        mWidgetRimShader = new LinearGradient(
-                startX, widgetY, startX + totalW, widgetY + widgetH,
-                new int[]{0x9CFFFFFF, 0x2AFFFFFF, 0x5CFFFFFF},
-                new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP);
+        // Padlock, date, then the clock right under it
+        mLockCenterY = top + dp(18f);
+        mDateBaselineY = top + dp(53f);
+        mClockTop = top + dp(67f);
+        mClockCompact = mClockTop + dp(120f);
 
         // Bottom controls
         mCircleRadius = dp(28f);
         float btnCenterY = mHeight - bot - dp(58f);
-        float btnMarginX = dp(44f);
+        float btnMarginX = dp(64f);
         mTorchRect.set(
                 btnMarginX - mCircleRadius, btnCenterY - mCircleRadius,
                 btnMarginX + mCircleRadius, btnCenterY + mCircleRadius);
@@ -616,7 +758,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
         mCircleFillShader = new LinearGradient(
                 0f, -mCircleRadius, 0f, mCircleRadius,
-                0x761D2434, 0x5610141F, Shader.TileMode.CLAMP);
+                0x38FFFFFF, 0x1EFFFFFF, Shader.TileMode.CLAMP);
         mCircleRimShader = new LinearGradient(
                 -mCircleRadius, -mCircleRadius, mCircleRadius, mCircleRadius,
                 new int[]{0xA6FFFFFF, 0x26FFFFFF, 0x62FFFFFF},
@@ -629,59 +771,70 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
         mHomeBarY = mHeight - Math.max(bot * 0.45f, dp(10f));
 
-        // Notifications anchored cleanly above bottom buttons
+        // Notifications rest above the torch and camera buttons
         mCardPadH = dp(16f);
         mCardGap = dp(9f);
         mCardHeight = dp(68f);
-        mCardRadius = dp(20f);
+        mCardRadius = dp(23f);
         mIconSize = dp(34f);
-        mCardBottomLimit = btnCenterY - mCircleRadius - dp(26f);
+        mCardBottomLimit = btnCenterY - mCircleRadius - dp(20f);
 
-        mListTop = widgetY + widgetH + dp(22f);
+        mListTop = mClockCompact + dp(22f);
         mCardRect.set(0f, 0f, mWidth - 2f * mCardPadH, mCardHeight);
-        Shader fill = new LinearGradient(
-                0f, 0f, 0f, mCardHeight, 0xB81E2634, 0x9C101520, Shader.TileMode.CLAMP);
-        Shader rim = new LinearGradient(
-                0f, 0f, mCardRect.right, mCardHeight,
-                new int[]{0x9EFFFFFF, 0x2CFFFFFF, 0x62FFFFFF},
-                new float[]{0f, 0.46f, 1f}, Shader.TileMode.CLAMP);
-        renderCardGlass(fill, rim);
+        renderCardGlass();
         prepareText();
+        buildClockPaints();
+        mClockRest[0] = 0f; // no animation from another layout
+        retargetClock();
+        mLook = null;
+        refreshLook();
     }
 
-    private void renderCardGlass(Shader fill, Shader rim) {
-        Path path = new Path();
-        buildSquirclePath(path, mCardRect, mCardRadius, 4.6f, 8);
-        mCardGlass = Bitmap.createBitmap((int) Math.ceil(mCardRect.right) + 2 * GLASS_PAD,
-                (int) Math.ceil(mCardHeight + dp(4f)) + 2 * GLASS_PAD, Bitmap.Config.ARGB_8888);
+    /**
+     * What lies on the blurred wallpaper of every card: a tint, light caught inside the edge, a glint
+     * where it faces the light, and a soft shadow around it. No outline: glass has an edge, not a border.
+     */
+    private void renderCardGlass() {
+        mGlassPad = (int) Math.ceil(dp(14f));
+        mCardGlass = Bitmap.createBitmap((int) Math.ceil(mCardRect.right) + 2 * mGlassPad,
+                (int) Math.ceil(mCardHeight) + 2 * mGlassPad, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(mCardGlass);
-        c.translate(GLASS_PAD, GLASS_PAD + dp(4f));
-        mShadowPaint.setAlpha(58);
-        c.drawPath(path, mShadowPaint);
-        c.translate(0f, -dp(4f));
-        mGlassFillPaint.setShader(fill);
-        mGlassFillPaint.setAlpha(255);
-        c.drawPath(path, mGlassFillPaint);
-        mGlassSheenPaint.setAlpha(82);
-        c.drawLine(mCardRadius * 0.8f, dp(1.1f), mCardRect.right - mCardRadius * 0.8f, dp(1.1f), mGlassSheenPaint);
-        mGlassRimPaint.setShader(rim);
-        mGlassRimPaint.setAlpha(255);
-        c.drawPath(path, mGlassRimPaint);
-        mCardGlass.prepareToDraw();
-    }
+        c.translate(mGlassPad, mGlassPad);
+        Path path = new Path();
+        path.addRoundRect(mCardRect, mCardRadius, mCardRadius, Path.Direction.CW);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    private void buildSquirclePath(Path path, RectF r, float radius, float exponent, int samples) {
-        path.reset();
-        float[] pts = Core.nativeRoundSquircle(r.left, r.top, r.right, r.bottom, radius, exponent, samples);
-        if (pts != null && pts.length >= 4) {
-            path.moveTo(pts[0], pts[1]);
-            for (int i = 2; i < pts.length; i += 2) {
-                path.lineTo(pts[i], pts[i + 1]);
-            }
-            path.close();
-            return;
-        }
-        path.addRoundRect(r, radius, radius, Path.Direction.CW);
+        int save = c.save();
+        c.clipOutPath(path);
+        p.setColor(0x38000000);
+        p.setMaskFilter(new BlurMaskFilter(dp(8f), BlurMaskFilter.Blur.NORMAL));
+        c.translate(0f, dp(3f));
+        c.drawPath(path, p);
+        c.restoreToCount(save);
+        p.setMaskFilter(null);
+
+        p.setColor(0xFF000000);
+        p.setShader(new LinearGradient(0f, 0f, 0f, mCardHeight, 0x2EFFFFFF, 0x14FFFFFF, Shader.TileMode.CLAMP));
+        c.drawPath(path, p);
+
+        c.save();
+        c.clipPath(path);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(dp(5f));
+        p.setMaskFilter(new BlurMaskFilter(dp(4f), BlurMaskFilter.Blur.NORMAL));
+        p.setShader(new LinearGradient(0f, 0f, 0f, mCardHeight,
+                new int[]{0x4CFFFFFF, 0x12FFFFFF, 0x26FFFFFF}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(path, p);
+        c.restore();
+
+        p.setMaskFilter(new BlurMaskFilter(dp(0.5f), BlurMaskFilter.Blur.NORMAL));
+        p.setStrokeWidth(dp(0.7f));
+        p.setShader(new LinearGradient(0f, 0f, mCardRect.right, mCardHeight * 2f,
+                new int[]{0x66FFFFFF, 0x0CFFFFFF, 0x0CFFFFFF, 0x3CFFFFFF}, new float[]{0f, 0.4f, 0.65f, 1f}, Shader.TileMode.CLAMP));
+        RectF in = new RectF(mCardRect);
+        in.inset(dp(0.6f), dp(0.6f));
+        c.drawRoundRect(in, mCardRadius - dp(0.6f), mCardRadius - dp(0.6f), p);
+        mCardGlass.prepareToDraw();
     }
 
     @Override
@@ -697,33 +850,27 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         float controlsAlpha = mChoreography[4];
 
         // 1. Subtle dark vignette scrim directly over live wallpaper
-        mScrimPaint.setAlpha(Math.round(255f * scrimFade));
+        mScrimPaint.setAlpha(Math.round(255f * scrimFade * (mLook != null ? mLook.v : DEFAULT_LOOK)[LockWall.SCRIM]));
         canvas.drawRect(0f, 0f, mWidth, mHeight, mScrimPaint);
         float nc = Math.max(0f, Math.min(1f, mNc[0]));
         if (nc > 0f) canvas.drawColor(Color.argb(Math.round(92f * nc), 6, 9, 18));
         drawStatusBar(canvas);
 
-        // 2. Hero Lock, Date, Clock, Widgets (translate & softly scale on swipe up)
+        // 2. Padlock, date and clock (translate & softly scale on swipe up)
         float dragOffsetY = -mUnlockSpring[0];
+        float heroY = dragOffsetY * 0.55f - mScroll[0];
         int heroSave = canvas.save();
-        canvas.translate(0f, dragOffsetY * 0.55f - mScroll[0]);
-        canvas.scale(contentScale, contentScale, mWidth * 0.5f, mClockBaselineY);
-        int heroLayerAlpha = Math.round(255f * contentAlpha);
-        drawPadlock(canvas, mWidth * 0.5f, mLockCenterY, dragProgress, heroLayerAlpha);
+        canvas.translate(0f, heroY);
+        canvas.scale(contentScale, contentScale, mWidth * 0.5f, mClockTop);
+        drawPadlock(canvas, mWidth * 0.5f, mLockCenterY, dragProgress, Math.round(255f * contentAlpha));
 
         // Dual-pass crisp shadow (zero Skia blur cache -> steady 90 Hz during scale!)
         mDatePaint.setColor(Color.argb(Math.round(72f * contentAlpha), 0, 0, 0));
         canvas.drawText(mDateStr, mWidth * 0.5f, mDateBaselineY + dp(1.2f), mDatePaint);
-        mDatePaint.setColor(Color.argb(Math.round(235f * contentAlpha), 255, 255, 255));
+        mDatePaint.setColor(Color.argb(Math.round(242f * contentAlpha), 255, 255, 255));
         canvas.drawText(mDateStr, mWidth * 0.5f, mDateBaselineY, mDatePaint);
-
-        mClockPaint.setColor(Color.argb(Math.round(58f * contentAlpha), 0, 0, 0));
-        canvas.drawText(mTimeStr, mWidth * 0.5f, mClockBaselineY + dp(2.8f), mClockPaint);
-        mClockPaint.setColor(Color.argb(Math.round(246f * contentAlpha), 255, 255, 255));
-        canvas.drawText(mTimeStr, mWidth * 0.5f, mClockBaselineY, mClockPaint);
-
-        drawWidgets(canvas, contentAlpha);
         canvas.restoreToCount(heroSave);
+        drawClock(canvas, heroY, contentScale, contentAlpha, nc);
 
         // 3. Live Stacked Liquid Glass Notification Cards
         if (!mNotifs.isEmpty()) {
@@ -736,7 +883,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             canvas.drawText("No Notifications", mWidth * 0.5f, mListTop + dp(40f) * nc, mHintPaint);
         }
 
-        // 4. Bottom Flashlight & Camera Circular Liquid Glass Buttons
+        // 4. The bottom Flashlight & Camera Circular Liquid Glass Buttons
         int ctrlSave = canvas.save();
         canvas.translate(0f, dragOffsetY * 0.25f + mNc[0] * dp(150f)); // slides off under the list
         drawTorchButton(canvas, controlsAlpha);
@@ -842,167 +989,157 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         canvas.drawRoundRect(mTmpRect, dp(2.8f), dp(2.8f), mGlyphFillPaint);
     }
 
-    private void drawWidgets(Canvas canvas, float alpha) {
-        int a = Math.round(255f * alpha);
-        if (a <= 2) return;
-
-        // Battery Liquid Glass Pill
-        mShadowPaint.setAlpha(Math.round(40f * alpha));
+    /**
+     * The glass clock, behind whatever the wallpaper shows in front of it. Only the band that the
+     * subject reaches into needs an offscreen layer, and the subject stays put while the clock moves.
+     */
+    private void drawClock(Canvas canvas, float dy, float scale, float alpha, float nc) {
+        if (alpha <= 0.01f) return;
+        // The resting height is on its spring already; Notification Center only blends towards compact.
+        float bottom = Core.nativeClockBottom(0, mClockRest[0], mClockCompact,
+                mCardBottomLimit, mCardHeight, mCardGap, dp(PEEK), nc);
+        buildClock(bottom);
+        float end = bottom + dy + dp(4f);
+        boolean depth = mLook != null && mLook.mask != null && end > mMaskTop;
+        int save = canvas.save();
+        if (depth) canvas.clipRect(0, 0, mWidth, mMaskTop);
+        paintClock(canvas, dy, scale, alpha);
+        canvas.restoreToCount(save);
+        if (!depth) return;
+        save = canvas.saveLayer(0f, mMaskTop, mWidth, Math.min(end, mHeight), null);
         canvas.save();
-        canvas.translate(0f, dp(3f));
-        canvas.drawPath(mBatteryPath, mShadowPaint);
-        canvas.drawPath(mAlarmPath, mShadowPaint);
+        paintClock(canvas, dy, scale, alpha);
         canvas.restore();
-
-        mGlassFillPaint.setShader(mWidgetFillShader);
-        mGlassFillPaint.setAlpha(a);
-        mGlassRimPaint.setShader(mWidgetRimShader);
-        mGlassRimPaint.setAlpha(a);
-
-        canvas.drawPath(mBatteryPath, mGlassFillPaint);
-        canvas.drawPath(mBatteryPath, mGlassRimPaint);
-        // Subtle top inner Liquid Glass sheen on both widget pills
-        mGlassSheenPaint.setAlpha(Math.round(68f * alpha));
-        canvas.drawLine(
-                mBatteryRect.left + dp(18f), mBatteryRect.top + dp(1.0f),
-                mBatteryRect.right - dp(18f), mBatteryRect.top + dp(1.0f),
-                mGlassSheenPaint);
-        canvas.drawLine(
-                mAlarmRect.left + dp(18f), mAlarmRect.top + dp(1.0f),
-                mAlarmRect.right - dp(18f), mAlarmRect.top + dp(1.0f),
-                mGlassSheenPaint);
-
-        // Battery Circular Progress Ring
-        float ringCx = mBatteryRect.left + dp(23f);
-        float ringCy = mBatteryRect.centerY();
-        float ringR = dp(12.5f);
-        mRingBgPaint.setAlpha(Math.round(70f * alpha));
-        canvas.drawCircle(ringCx, ringCy, ringR, mRingBgPaint);
-
-        int ringColor;
-        if (mCharging) {
-            ringColor = 0xFF34D399; // crisp emerald green
-        } else if (mBatteryPct <= 15) {
-            ringColor = 0xFFFF453A; // iOS red
-        } else if (mBatteryPct <= 30) {
-            ringColor = 0xFFFFD60A; // iOS amber
-        } else {
-            ringColor = 0xFF32D74B; // iOS green
-        }
-        mRingFgPaint.setColor(ringColor);
-        mRingFgPaint.setAlpha(a);
-        mTmpRect.set(ringCx - ringR, ringCy - ringR, ringCx + ringR, ringCy + ringR);
-        float sweep = Math.max(12f, (mBatteryPct / 100f) * 360f);
-        canvas.drawArc(mTmpRect, -90f, sweep, false, mRingFgPaint);
-
-        // Tiny charging bolt or center dot
-        mGlyphFillPaint.setColor(Color.argb(a, 255, 255, 255));
-        if (mCharging) {
-            float bx = ringCx;
-            float by = ringCy;
-            mIconClipPath.reset();
-            mIconClipPath.moveTo(bx + dp(1.2f), by - dp(5.2f));
-            mIconClipPath.lineTo(bx - dp(3.4f), by + dp(0.6f));
-            mIconClipPath.lineTo(bx - dp(0.2f), by + dp(0.6f));
-            mIconClipPath.lineTo(bx - dp(1.4f), by + dp(5.2f));
-            mIconClipPath.lineTo(bx + dp(3.4f), by - dp(0.8f));
-            mIconClipPath.lineTo(bx + dp(0.2f), by - dp(0.8f));
-            mIconClipPath.close();
-            canvas.drawPath(mIconClipPath, mGlyphFillPaint);
-        } else {
-            canvas.drawCircle(ringCx, ringCy, dp(2.1f), mGlyphFillPaint);
-        }
-
-        // Battery text
-        float btX = mBatteryRect.left + dp(43f);
-        mWidgetTitlePaint.setAlpha(Math.round(245f * alpha));
-        mWidgetSubPaint.setAlpha(Math.round(195f * alpha));
-        canvas.drawText(mBatteryPct + "%", btX, ringCy - dp(1.5f), mWidgetTitlePaint);
-        String subBat = mCharging ? "Charging" : (mBatteryTempC + "°C");
-        canvas.drawText(subBat, btX, ringCy + dp(11.5f), mWidgetSubPaint);
-
-        // Alarm / Status Liquid Glass Pill
-        canvas.drawPath(mAlarmPath, mGlassFillPaint);
-        canvas.drawPath(mAlarmPath, mGlassRimPaint);
-
-        float acx = mAlarmRect.left + dp(23f);
-        float acy = mAlarmRect.centerY();
-        mGlyphPaint.setColor(Color.argb(Math.round(alpha * 235f), 255, 255, 255));
-        mGlyphPaint.setStrokeWidth(dp(1.8f));
-        float ar = dp(7.6f);
-        canvas.drawCircle(acx, acy + dp(0.8f), ar, mGlyphPaint);
-        if (mHasAlarm) {
-            // Alarm ears
-            canvas.drawLine(acx - ar * 0.85f, acy - ar * 0.6f, acx - ar * 0.35f, acy - ar * 1.05f, mGlyphPaint);
-            canvas.drawLine(acx + ar * 0.85f, acy - ar * 0.6f, acx + ar * 0.35f, acy - ar * 1.05f, mGlyphPaint);
-            // Hands
-            canvas.drawLine(acx, acy + dp(0.8f), acx, acy - dp(3.0f), mGlyphPaint);
-            canvas.drawLine(acx, acy + dp(0.8f), acx + dp(3.2f), acy + dp(2.2f), mGlyphPaint);
-        } else {
-            // Minimal clock hands for Nepal local time badge
-            canvas.drawLine(acx, acy + dp(0.8f), acx, acy - dp(3.0f), mGlyphPaint);
-            canvas.drawLine(acx, acy + dp(0.8f), acx + dp(2.8f), acy + dp(0.8f), mGlyphPaint);
-        }
-
-        float atX = mAlarmRect.left + dp(40f);
-        canvas.drawText(mHasAlarm ? "Next Alarm" : "Local Time", atX, acy - dp(1.5f), mWidgetTitlePaint);
-        canvas.drawText(mAlarmText, atX, acy + dp(11.5f), mWidgetSubPaint);
+        mTmpRect.set(0f, mMaskTop, mWidth, mMaskEnd);
+        canvas.drawBitmap(mLook.mask, null, mTmpRect, mMaskPaint);
+        // A spring may carry the clock a little past the mask: solid subject from there on.
+        if (end > mMaskEnd) canvas.drawRect(0f, mMaskEnd, mWidth, end, mMaskPaint);
+        canvas.restoreToCount(save);
     }
 
+    private void paintClock(Canvas canvas, float dy, float scale, float alpha) {
+        canvas.translate(0f, dy);
+        canvas.scale(scale, scale, mWidth * 0.5f, mClockTop);
+        float shadow = (mLook != null ? mLook.v : DEFAULT_LOOK)[LockWall.SHADOW];
+        mClockShadowPaint.setColor(Color.argb(Math.round(255f * shadow * alpha), 0, 0, 0));
+        canvas.drawPath(mClockPath, mClockShadowPaint);
+        int a = Math.round(255f * alpha);
+        mClockPaint.setAlpha(a);
+        canvas.drawPath(mClockPath, mClockPaint);
+        mClockRimPaint.setAlpha(a);
+        canvas.drawPath(mClockPath, mClockRimPaint);
+    }
+
+    /** Round Liquid Glass at (cx, cy): frosted wallpaper, a veil that keeps glyphs legible, body and rim. */
+    private void drawDisc(Canvas canvas, float cx, float cy, float r, float alpha) {
+        int a = Math.round(255f * alpha);
+        if (mFrost != null) {
+            mFrostPaint.setAlpha(a);
+            canvas.drawCircle(cx, cy, r, mFrostPaint);
+        }
+        float veil = 0.06f + 0.34f * (mLook != null ? mLook.v : DEFAULT_LOOK)[LockWall.SCRIM];
+        mGlyphFillPaint.setColor(Color.argb(Math.round(veil * a), 10, 14, 20));
+        canvas.drawCircle(cx, cy, r, mGlyphFillPaint);
+        mGlassFillPaint.setShader(mCircleFillShader);
+        mGlassFillPaint.setAlpha(a);
+        mGlassRimPaint.setShader(mCircleRimShader);
+        mGlassRimPaint.setAlpha(a);
+        int save = canvas.save();
+        canvas.translate(cx, cy);
+        canvas.scale(r / mCircleRadius, r / mCircleRadius);
+        canvas.drawCircle(0f, 0f, mCircleRadius, mGlassFillPaint);
+        canvas.drawCircle(0f, 0f, mCircleRadius - mGlassRimPaint.getStrokeWidth() * 0.5f, mGlassRimPaint);
+        canvas.restoreToCount(save);
+    }
+
+    /** Visibility of a card that lies `depth` deep in a pile. */
+    private static float pileAlpha(int depth) {
+        return depth == 0 ? 1f : depth == 1 ? 0.8f : depth == 2 ? 0.55f : 0f;
+    }
+
+    /**
+     * Glass is see-through, so of a card behind another only the part that sticks out is drawn. At rest
+     * that is the edges of one deck; as Notification Center opens the same edges grow into cards.
+     */
     private void drawNotifications(Canvas canvas, float alpha) {
         if (alpha <= 0.01f) return;
         layoutCards();
+        float open = Math.max(0f, Math.min(1f, mNc[0] * 3f));
         for (int g = mStacks.size() - 1; g >= 0; g--) {
             Stack s = mStacks.get(g);
-            // Apps past the resting ones stay behind the last stack until the pull begins.
-            boolean tucked = g >= REST_STACKS && mNc[0] < 0.01f;
-            if (tucked && g > REST_STACKS) continue;
             float stackDx = mCardSwipeX[s.start];
-            float fan = Math.max(0f, Math.min(1f, s.fan[0]));
+            float fan = Math.max(0f, Math.min(1f, s.fan[0])), fanned = Math.min(1f, fan * 3f);
 
-            for (int i = tucked ? s.start : s.start + s.count - 1; i >= s.start; i--) {
+            for (int i = s.start + s.count - 1; i >= s.start; i--) {
                 int k = i - s.start;
-                boolean peeking = k > 0 && fan < 0.01f;
-                if (peeking && k > 2) continue;
-                float y = cardTop(i), content = mLayout[i * 3 + 2] * mEnter[i];
-                float scale = mLayout[i * 3 + 1] * (0.92f + 0.08f * mEnter[i]);
-                if (y > mHeight || y + mCardHeight + dp(4f) < 0f) continue;
-
-                float dx = k == 0 ? stackDx : mCardSwipeX[i] + stackDx * (1f - fan);
-                float ca = alpha * Math.max(0f, 1f - Math.abs(dx) / (mWidth * 0.65f));
-                if (ca <= 0.01f) continue;
-
-                int save = canvas.save();
-                if (peeking || tucked) {
-                    // Glass is see-through, so draw only the edge that sticks out below the card in front.
-                    canvas.clipRect(0f, tucked ? mCardBottomLimit : cardTop(i - 1) + mCardHeight, mWidth, mHeight);
-                    ca *= k == 2 ? 0.55f : 0.8f;
-                    content = 0f;
-                } else {
-                    ca *= content;
+                float inApp = pileAlpha(k) + (1f - pileAlpha(k)) * fanned;
+                float dx = mCardSwipeX[i] + (k == 0 ? 0f : stackDx * (1f - fan) * open);
+                float ca = alpha * (pileAlpha(i) + (inApp - pileAlpha(i)) * open)
+                        * Math.max(0f, 1f - Math.abs(dx) / (mWidth * 0.65f));
+                float y = cardTop(i), bare = reveal(i);
+                if (bare > 0f) { // whichever it is, it lies right under the front card
+                    y = cardTop(1);
+                    ca = Math.max(ca, alpha * (0.8f + 0.2f * bare));
                 }
+                if (ca <= 0.01f || y > mHeight || y + mCardHeight + dp(4f) < 0f) continue;
+
+                float content = Math.max(mLayout[i * 3 + 2], bare), piled = mLayout[(bare > 0f ? 1 : i) * 3 + 1];
+                float scale = (piled + (1f - piled) * bare) * (0.92f + 0.08f * mEnter[i]);
+                if (content > 0f) ca *= mEnter[i];
+                int save = canvas.save();
+                if (bare > 0f) {
+                    float left = mCardPadH + mCardSwipeX[0], top = cardTop(0);
+                    mIconClipPath.rewind();
+                    mIconClipPath.addRoundRect(left, top, left + mCardRect.width(), top + mCardHeight,
+                            mCardRadius, mCardRadius, Path.Direction.CW);
+                    canvas.clipOutPath(mIconClipPath);
+                } else if (i > 0 && (mNc[0] < 0.98f || (k > 0 && fan < 0.98f))) {
+                    canvas.clipRect(0f, cardTop(cardBefore(i)) + mCardHeight, mWidth, mHeight);
+                }
+                drawCardFrost(canvas, Math.round(mCardPadH + dx), Math.round(y), scale, ca);
                 canvas.translate(Math.round(mCardPadH + dx), Math.round(y)); // whole pixels keep text and glass crisp
                 canvas.scale(scale, scale, mCardRect.centerX(), mCardHeight);
-                drawCard(canvas, i, ca, content > 0f, k == 0 ? s.count - 1 : 0, 1f - fan);
+                drawCard(canvas, i, ca, content, k == 0 ? s.count - 1 : 0, 1f - fan);
                 canvas.restoreToCount(save);
             }
-            if (fan > 0.01f) {
+            if (fan * open > 0.01f) {
                 float baseline = mLayout[MAX_CARDS * 3 + g] + s.shift[0] + dp(19f);
-                mWidgetTitlePaint.setAlpha(Math.round(235f * fan * alpha));
+                mWidgetTitlePaint.setAlpha(Math.round(235f * fan * open * alpha));
                 canvas.drawText(mNotifs.get(s.start).appName, mCardPadH + dp(6f), baseline, mWidgetTitlePaint);
-                mNotifTimePaint.setAlpha(Math.round(220f * fan * alpha));
+                mNotifTimePaint.setAlpha(Math.round(220f * fan * open * alpha));
                 canvas.drawText("Show less", mWidth - mCardPadH - dp(6f), baseline, mNotifTimePaint);
             }
         }
     }
 
-    private void drawCard(Canvas canvas, int i, float ca, boolean content, int more, float moreAlpha) {
+    /** The wallpaper seen through a card, in view coordinates so that it stays put while the card moves. */
+    private void drawCardFrost(Canvas canvas, float x, float y, float scale, float ca) {
+        float half = mCardRect.width() * 0.5f * scale, cx = x + mCardRect.centerX(), radius = mCardRadius * scale;
+        mTmpRect.set(cx - half, y + mCardHeight * (1f - scale), cx + half, y + mCardHeight);
+        if (mFrost != null) {
+            mFrostPaint.setAlpha(Math.round(255f * ca));
+            canvas.drawRoundRect(mTmpRect, radius, radius, mFrostPaint);
+        }
+        mGlyphFillPaint.setColor(Color.argb(Math.round((mFrost != null ? 74f : 150f) * ca), 14, 19, 30));
+        canvas.drawRoundRect(mTmpRect, radius, radius, mGlyphFillPaint);
+    }
+
+    /** The card drawn directly in front of card i: the lowest one visible of those before it. */
+    private int cardBefore(int i) {
+        Stack s = stackOf(i - 1);
+        return s.fan[0] > 0.01f ? i - 1 : Math.min(i - 1, s.start + 2);
+    }
+
+    private void drawCard(Canvas canvas, int i, float ca, float content, int more, float moreAlpha) {
         ShellNotifications.NotifItem item = mNotifs.get(i);
         int cAlpha = Math.round(255f * ca);
 
         mBitmapPaint.setAlpha(cAlpha);
-        canvas.drawBitmap(mCardGlass, -GLASS_PAD, -GLASS_PAD, mBitmapPaint);
-        if (!content) return;
+        canvas.drawBitmap(mCardGlass, -mGlassPad, -mGlassPad, mBitmapPaint);
+        if (content <= 0.01f) return;
+        ca *= content;
+        cAlpha = Math.round(255f * ca);
+        mBitmapPaint.setAlpha(cAlpha);
 
         float cy = mCardRect.centerY();
         float iconLeft = dp(13f);
@@ -1025,9 +1162,15 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         canvas.drawText(mTitles[i], 0, mTitles[i].length(), textLeft, cy - dp(4f), mNotifTitlePaint);
         canvas.drawText(mTimes[i], mCardRect.right - dp(14f), cy - dp(4f), mNotifTimePaint);
         canvas.drawText(mBodies[i], 0, mBodies[i].length(), textLeft, cy + dp(13.5f), mNotifBodyPaint);
+        if (i == 0 && mNc[0] < 0.5f) { // the front of the deck counts everything behind it
+            more = mNotifs.size() - 1;
+            moreAlpha = 1f - 2f * Math.max(0f, mNc[0]);
+        } else if (i == 0) {
+            moreAlpha *= Math.min(1f, 2f * mNc[0] - 1f);
+        }
         if (more > 0 && moreAlpha > 0.01f) {
             mNotifTimePaint.setAlpha(Math.round(215f * ca * moreAlpha));
-            canvas.drawText("+" + more, mCardRect.right - dp(14f), cy + dp(13.5f), mNotifTimePaint);
+            canvas.drawText(i == 0 && mNc[0] < 0.5f ? "+" + more + " more" : "+" + more, mCardRect.right - dp(14f), cy + dp(13.5f), mNotifTimePaint);
         }
     }
 
@@ -1038,6 +1181,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         float scale = mTorchScaleSpring[0];
         int a = Math.round(255f * alpha);
 
+        if (!mTorchOn) drawDisc(canvas, cx, cy, mCircleRadius * scale, alpha);
         int save = canvas.save();
         canvas.translate(cx, cy);
         canvas.scale(scale, scale);
@@ -1047,15 +1191,6 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             canvas.drawCircle(0f, 0f, mCircleRadius * 1.9f, mHaloPaint);
             mCircleActivePaint.setAlpha(Math.round(238f * alpha));
             canvas.drawCircle(0f, 0f, mCircleRadius, mCircleActivePaint);
-        } else {
-            mShadowPaint.setAlpha(Math.round(45f * alpha));
-            canvas.drawCircle(0f, dp(3f), mCircleRadius, mShadowPaint);
-            mGlassFillPaint.setShader(mCircleFillShader);
-            mGlassFillPaint.setAlpha(a);
-            mGlassRimPaint.setShader(mCircleRimShader);
-            mGlassRimPaint.setAlpha(a);
-            canvas.drawCircle(0f, 0f, mCircleRadius, mGlassFillPaint);
-            canvas.drawCircle(0f, 0f, mCircleRadius, mGlassRimPaint);
         }
 
         // Authentic iOS Flashlight vector icon
@@ -1094,20 +1229,11 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         float cx = mCameraRect.centerX();
         float cy = mCameraRect.centerY();
         float scale = mCameraScaleSpring[0];
-        int a = Math.round(255f * alpha);
 
+        drawDisc(canvas, cx, cy, mCircleRadius * scale, alpha);
         int save = canvas.save();
         canvas.translate(cx, cy);
         canvas.scale(scale, scale);
-
-        mShadowPaint.setAlpha(Math.round(45f * alpha));
-        canvas.drawCircle(0f, dp(3f), mCircleRadius, mShadowPaint);
-        mGlassFillPaint.setShader(mCircleFillShader);
-        mGlassFillPaint.setAlpha(a);
-        mGlassRimPaint.setShader(mCircleRimShader);
-        mGlassRimPaint.setAlpha(a);
-        canvas.drawCircle(0f, 0f, mCircleRadius, mGlassFillPaint);
-        canvas.drawCircle(0f, 0f, mCircleRadius, mGlassRimPaint);
 
         // Authentic iOS Camera vector icon
         int iconColor = Color.argb(Math.round(alpha * 244f), 255, 255, 255);
@@ -1225,9 +1351,12 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
                 if (mGestureMode == MODE_CARD && mActiveCardIndex >= 0) {
                     if (!mDraggingCardHoriz && Math.abs(dxTotal) > mTouchSlop && Math.abs(dxTotal) > Math.abs(dyTotal)) {
                         mDraggingCardHoriz = true;
-                    } else if (!mDraggingCardHoriz && Math.abs(dyTotal) > mTouchSlop && (mNcWasOpen || dyTotal > 0f)) {
+                    } else if (!mDraggingCardHoriz && Math.abs(dyTotal) > mTouchSlop
+                            && (mNcWasOpen || dyTotal > 0f || mNotifs.size() > 1)) {
+                        // A deck opens whichever way it is pulled; a lone card has nothing to open.
                         mActiveCardIndex = -1;
                         beginNc(y);
+                        mPullUp = !mNcWasOpen && dyTotal < 0f;
                         return true;
                     } else if (!mDraggingCardHoriz && dyTotal < -mTouchSlop * 1.4f && Math.abs(dyTotal) > Math.abs(dxTotal) * 1.4f) {
                         // Switch cleanly to swipe-up unlock!
@@ -1294,8 +1423,9 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
                     } else if (!cancelled && item != null) {
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                         Stack s = stackOf(idx);
-                        if (s.count > 1 && s.target == 0f) {
-                            s.target = 1f;
+                        if (mNcTarget == 0f ? mNotifs.size() > 1 : s.count > 1 && s.target == 0f) {
+                            // The deck parts into apps; one app's cards go straight to the list.
+                            if (mNcTarget == 1f || mStacks.size() == 1) s.target = 1f;
                             setNcTarget(true);
                             startAnimation();
                         } else {
@@ -1348,7 +1478,12 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
     private int findCardAt(float x, float y) {
         if (x < mCardPadH || x > mWidth - mCardPadH) return -1;
         layoutCards();
-        for (int g = 0; g < mStacks.size() && (mNcWasOpen || g < REST_STACKS); g++) {
+        if (!mNcWasOpen) {
+            if (mNotifs.isEmpty()) return -1;
+            float peeks = dp(PEEK) * Math.min(2, mNotifs.size() - 1);
+            return y >= cardTop(0) && y <= cardTop(0) + mCardHeight + peeks ? 0 : -1;
+        }
+        for (int g = 0; g < mStacks.size(); g++) {
             Stack s = mStacks.get(g);
             for (int k = 0; k < (s.target == 1f ? s.count : 1); k++) {
                 float top = cardTop(s.start + k);
@@ -1371,13 +1506,14 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
     private void beginNc(float y) {
         mGestureMode = MODE_NC;
+        mPullUp = false;
         mDragY0 = y;
         mScrollBase = mScroll[0];
         mNc[1] = 0f;
         mScroll[1] = 0f;
     }
 
-    /** Closed: pulling down unfolds the stack. Open: drags scroll, and dragging up past the end folds it. */
+    /** Closed: pulling unfolds the deck. Open: drags scroll, and dragging up past the end folds it. */
     private void dragNc(float dy) {
         if (mNcWasOpen) {
             float max = maxScroll();
@@ -1385,7 +1521,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
             mScroll[0] = at < 0f ? -Core.nativeRubber(-at, dp(110f)) : Math.min(at, max);
             mNc[0] = at > max ? Math.max(0f, 1f - (at - max) / (mHeight * 0.45f)) : 1f;
         } else {
-            float p = Math.max(0f, dy / (mHeight * 0.38f));
+            float p = Math.max(0f, (mPullUp ? -dy : dy) / (mHeight * 0.38f));
             mNc[0] = p > 1f ? 1f + Core.nativeRubber(p - 1f, 0.12f) : p;
         }
         invalidate();
@@ -1393,6 +1529,7 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
     private void releaseNc(boolean cancelled, float vy) {
         boolean open;
+        if (mPullUp) vy = -vy;
         if (cancelled) open = mNcWasOpen;
         else if (mNcWasOpen) open = mNc[0] > 0.99f || (mNc[0] > 0.75f && vy > -900f);
         else open = (mNc[0] > 0.28f && vy > -600f) || vy > 900f;
@@ -1401,15 +1538,19 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         else mNc[1] = vy / (mHeight * 0.42f);
         if (open != mNcWasOpen) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         setNcTarget(open);
+        if (open && !mNcWasOpen && mStacks.size() == 1) mStacks.get(0).target = 1f;
         mGestureMode = MODE_NONE;
         startAnimation();
     }
 
-    /** What swiping this card away clears: the card, or everything in it when it fronts a closed stack. */
+    /**
+     * What swiping this card away clears: the card, or everything in it when it fronts an app's closed
+     * stack. The resting deck mixes apps, so there it is the front card alone.
+     */
     private List<ShellNotifications.NotifItem> dismissable(int card) {
         Stack s = stackOf(card);
         List<ShellNotifications.NotifItem> out = new ArrayList<>();
-        int n = s.target == 0f ? s.count : 1;
+        int n = mNcTarget == 1f && s.target == 0f ? s.count : 1;
         for (int i = card; i < card + n && i < mNotifs.size(); i++) {
             if (mNotifs.get(i).clearable) out.add(mNotifs.get(i));
         }
@@ -1447,6 +1588,18 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
 
         boolean keepRunning = false;
 
+        if (mEntering) {
+            Core.lockSpring(mEntrance, 1f, 210f, 29f, dt); // critically damped, about 0.3 s
+            if (mEntrance[0] > 0.998f) {
+                mEntrance[0] = 1f;
+                mEntrance[1] = 0f;
+                mEntering = false;
+            } else {
+                keepRunning = true;
+            }
+            applyEntrance();
+        }
+
         // Unlock spring (critically damped iOS feel: stiffness=380, damping=39)
         if (mGestureMode != MODE_SWIPE_UNLOCK) {
             Core.lockSpring(mUnlockSpring, mUnlockTarget, 380f, 39f, dt);
@@ -1479,6 +1632,17 @@ final class LockScreenView extends View implements Choreographer.FrameCallback {
         } else {
             mCameraScaleSpring[0] = mCameraScaleTarget;
             mCameraScaleSpring[1] = 0f;
+        }
+
+        // The clock making room for notifications, or growing back
+        if (mClockRest[0] != mClockRestTarget) {
+            Core.lockSpring(mClockRest, mClockRestTarget, 230f, 27f, dt);
+            if (Math.abs(mClockRest[0] - mClockRestTarget) > 0.5f || Math.abs(mClockRest[1]) > 6f) {
+                keepRunning = true;
+            } else {
+                mClockRest[0] = mClockRestTarget;
+                mClockRest[1] = 0f;
+            }
         }
 
         for (Stack s : mStacks) {

@@ -1092,7 +1092,8 @@ final class EditorPage extends LinearLayout {
     private void menu() {
         flush();
         final String[] acts = {note.pinned ? "Unpin Note" : "Pin Note", "Move to Folder", "Copy", "Share", "Delete"};
-        String info = (stats[0] == 1 ? "1 word" : stats[0] + " words") + " \u00B7 " + stats[1] + " characters \u00B7 Created "
+        String info = (stats[0] == 1 ? "1 word" : stats[0] + " words") + " \u00B7 "
+                + (stats[1] == 1 ? "1 character" : stats[1] + " characters") + " \u00B7 Created "
                 + DateFormat.getDateFormat(a).format(new Date(note.created));
         Sheet.actions(a, info, acts, 4, -1, k -> {
             if (k == 2) {

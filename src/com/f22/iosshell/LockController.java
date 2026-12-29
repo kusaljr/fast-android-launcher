@@ -26,10 +26,14 @@ public final class LockController extends Application {
     private static boolean sArmed;
     /** Whether the launch made at SCREEN_OFF actually reached LockActivity. */
     private static boolean sDelivered;
+    /** True while the user jumped from an armed Lock Screen into the Camera and has not returned. */
+    private static boolean sCamera;
+    private static Context sApp;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        sApp = this;
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_SCREEN_ON);
@@ -61,7 +65,7 @@ public final class LockController extends Application {
             if (sArmed && !sDelivered && isEnabled(c)) launch(c);
             ShellService.lockChanged();
         } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
-            sArmed = false;
+            disarm();
             LockActivity.dismissIfShowing();
             ShellService.lockChanged();
         }
@@ -70,12 +74,17 @@ public final class LockController extends Application {
     private static void arm(Context c) {
         sArmed = true;
         sDelivered = false;
+        sCamera = false;
         launch(c);
     }
 
     private static void launch(Context c) {
         AudioManager am = c.getSystemService(AudioManager.class);
         if (am != null && am.getMode() != AudioManager.MODE_NORMAL) return; // never cover the call screen
+        start(c);
+    }
+
+    private static void start(Context c) {
         try {
             c.startActivity(new Intent(c, LockActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NO_ANIMATION));
@@ -91,7 +100,7 @@ public final class LockController extends Application {
     static void setEnabled(Context c, boolean on) {
         c.getSharedPreferences(ShellService.PREFS, MODE_PRIVATE).edit().putBoolean("lock", on).apply();
         if (!on) {
-            sArmed = false;
+            disarm();
             LockActivity.dismissIfShowing();
             ShellService.lockChanged();
         }
@@ -99,11 +108,49 @@ public final class LockController extends Application {
 
     static void onLockDelivered() {
         sDelivered = true;
+        if (sArmed) HomeActivity.veil();
     }
 
     static void onUnlocked() {
-        sArmed = false;
+        disarm();
         ShellService.lockChanged();
+    }
+
+    static void onCameraLaunched() {
+        if (sArmed) sCamera = true;
+    }
+
+    /** The Lock Screen is in front again. */
+    static void onCameraReturned() {
+        sCamera = false;
+    }
+
+    /** Nothing leads back to the Lock Screen any more. */
+    private static void disarm() {
+        sArmed = false;
+        sCamera = false;
+        HomeActivity.unveil();
+    }
+
+    /**
+     * A swipe up from the bottom edge, or out of the Camera, makes the system open Home whatever we do.
+     * Were Home an ordinary activity, the stock keyguard would show in front of it until the Lock Screen
+     * is back; so while the Lock Screen is up Home is a bare pane of wallpaper that may show over the keyguard.
+     */
+    static boolean homeVeiled() {
+        return sArmed && sDelivered && (sCamera || sApp.getSystemService(KeyguardManager.class).isKeyguardLocked());
+    }
+
+    static boolean isCameraFromLock() {
+        return sArmed && sCamera;
+    }
+
+    /** Home is in front of a locked phone: put the Lock Screen back. False if there is none to go back to. */
+    static boolean reclaimToLock(Context c) {
+        if (!homeVeiled() || !isEnabled(c)) return false;
+        LockActivity.retire();
+        start(c); // even during a call: it is Home we cover here, and that has nothing to show
+        return true;
     }
 
     /**
@@ -112,6 +159,6 @@ public final class LockController extends Application {
      * locked 5 s after a screen timeout, so the keyguard state alone is not enough.
      */
     static boolean covering() {
-        return LockActivity.showing || (sArmed && LockActivity.exists());
+        return LockActivity.showing || (sArmed && (sCamera || LockActivity.exists()));
     }
 }

@@ -38,9 +38,20 @@ public final class ShellNotifications extends NotificationListenerService {
         int id, bucket, lines, vis;
         long when;
         boolean clearable, autoCancel, laid;
+        /** Locked, only the app's name may be shown. msg: someone wrote it. laidHidden: what t1/l1/l2 hold. */
+        boolean hide, msg, call, laidHidden;
         float h;
         PendingIntent pi;
         Bitmap icon;
+
+        /** What a locked phone may show; title and text themselves always stay the real ones. */
+        String title(boolean locked) {
+            return locked && (hide || call) ? app : title;
+        }
+
+        String text(boolean locked) {
+            return locked && (hide || call) ? call ? "Call in progress" : LockPrivacy.placeholder(msg) : text;
+        }
     }
 
     static ShellNotifications inst;
@@ -56,6 +67,7 @@ public final class ShellNotifications extends NotificationListenerService {
     public void onListenerConnected() {
         inst = this;
         all.clear();
+        AppCalls.clear();
         try {
             StatusBarNotification[] a = getActiveNotifications();
             if (a != null) for (StatusBarNotification s : a) upsert(s);
@@ -68,6 +80,7 @@ public final class ShellNotifications extends NotificationListenerService {
     public void onListenerDisconnected() {
         inst = null;
         all.clear();
+        AppCalls.clear();
         changed();
     }
 
@@ -85,6 +98,7 @@ public final class ShellNotifications extends NotificationListenerService {
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
+        AppCalls.removed(sbn.getKey());
         if (remove(sbn.getKey())) changed();
     }
 
@@ -118,7 +132,10 @@ public final class ShellNotifications extends NotificationListenerService {
         if (n == null || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         // Our own call / alarm / timer notifications are shown by the Island and the apps
         // themselves; only the "call back" reminder belongs in Notification Centre.
-        if (getPackageName().equals(sbn.getPackageName()) && !"remind".equals(n.getChannelId())) return;
+        if (getPackageName().equals(sbn.getPackageName()) && !"remind".equals(n.getChannelId()) && !TestCalls.APP_CHANNEL.equals(n.getChannelId())) return;
+        // Ringing in Signal, WhatsApp...: the Island or the call screen has it, with its buttons.
+        boolean call = AppCalls.posted(this, sbn, label(sbn.getPackageName()));
+        if (call && AppCalls.ringing() != null && AppCalls.ringing().key.equals(key)) return;
         Bundle x = n.extras;
         if (x == null) return;
         String title = str(x.getCharSequence(Notification.EXTRA_TITLE));
@@ -128,10 +145,17 @@ public final class ShellNotifications extends NotificationListenerService {
         if (title.isEmpty() && text.isEmpty()) text = str(n.tickerText);
         if (title.isEmpty() && text.isEmpty()) return;
 
-        int importance = NotificationManager.IMPORTANCE_DEFAULT;
+        int importance = NotificationManager.IMPORTANCE_DEFAULT, vis = n.visibility;
+        boolean msg = Notification.CATEGORY_MESSAGE.equals(n.category) || x.containsKey(Notification.EXTRA_MESSAGES);
         try {
             RankingMap map = getCurrentRanking();
-            if (map != null && map.getRanking(key, ranking)) importance = ranking.getImportance();
+            if (map != null && map.getRanking(key, ranking)) {
+                importance = ranking.getImportance();
+                msg |= ranking.isConversation();
+                // The user's own per-channel choice can only make it stricter than what the app asked for.
+                int own = ranking.getLockscreenVisibilityOverride();
+                if (own >= Notification.VISIBILITY_SECRET) vis = Math.min(vis, own);
+            }
         } catch (Throwable ignored) {
         }
         if (importance <= NotificationManager.IMPORTANCE_MIN) return;
@@ -147,18 +171,22 @@ public final class ShellNotifications extends NotificationListenerService {
         e.title = title;
         e.text = text.replace('\n', ' ');
         e.when = sbn.getPostTime();
-        e.vis = n.visibility;
+        e.vis = vis;
         e.pi = n.contentIntent;
         e.clearable = sbn.isClearable();
         e.autoCancel = (n.flags & Notification.FLAG_AUTO_CANCEL) != 0;
         String cat = n.category;
         String tpl = x.getString(Notification.EXTRA_TEMPLATE);
+        msg |= tpl != null && tpl.contains("MessagingStyle");
+        e.msg = msg;
+        e.call = call;
+        e.hide = LockPrivacy.hide(vis, msg, cat, e.pkg, e.title, e.text);
         boolean live = Notification.CATEGORY_CALL.equals(cat) || Notification.CATEGORY_TRANSPORT.equals(cat)
                 || Notification.CATEGORY_NAVIGATION.equals(cat) || Notification.CATEGORY_ALARM.equals(cat)
                 || Notification.CATEGORY_STOPWATCH.equals(cat);
         if (live) {
             e.bucket = 0; // live activities: calls, media, navigation, timers
-        } else if (Notification.CATEGORY_MESSAGE.equals(cat) || (tpl != null && tpl.contains("MessagingStyle"))) {
+        } else if (msg) {
             e.bucket = 1; // conversations
         } else if (sbn.isOngoing() || importance <= NotificationManager.IMPORTANCE_LOW) {
             e.bucket = 3; // silent / persistent system chatter sinks to the bottom
@@ -183,18 +211,24 @@ public final class ShellNotifications extends NotificationListenerService {
         return l;
     }
 
-    /** Fills dst with the notifications in display order (sorted + grouped by the Rust core). */
-    static int snapshot(N[] dst) {
-        int n = Math.min(all.size(), Core.MAXS);
-        for (int i = 0; i < n; i++) {
+    /**
+     * Fills dst with the notifications in display order (sorted + grouped by the Rust core).
+     * Locked, the secret ones are left out; for the rest the caller must use N.title(true) / N.text(true).
+     */
+    static int snapshot(N[] dst, boolean locked) {
+        N[] src = new N[Math.min(all.size(), Core.MAXS)];
+        int n = 0;
+        for (int i = 0; i < src.length; i++) {
             N e = all.get(i);
-            bucket[i] = e.bucket;
-            pkgHash[i] = e.pkg.hashCode();
-            when[i] = e.when;
+            if (locked && e.vis == Notification.VISIBILITY_SECRET) continue;
+            src[n] = e;
+            bucket[n] = e.bucket;
+            pkgHash[n] = e.pkg.hashCode();
+            when[n++] = e.when;
         }
         Core.nativeSortNotifications(n, bucket, pkgHash, when, order);
         int m = Math.min(n, dst.length);
-        for (int i = 0; i < m; i++) dst[i] = all.get(order[i]);
+        for (int i = 0; i < m; i++) dst[i] = src[order[i]];
         for (int i = m; i < dst.length; i++) dst[i] = null;
         return m;
     }
@@ -249,21 +283,15 @@ public final class ShellNotifications extends NotificationListenerService {
         return lockSnapshot();
     }
 
-    /** Newest first, at most MAX_ITEMS, honouring "hide sensitive content on the lock screen". */
+    /** Newest first, at most MAX_ITEMS, private and sensitive ones reduced to the app that posted them. */
     private static List<NotifItem> lockSnapshot() {
         ShellNotifications l = inst;
         if (l == null || all.isEmpty()) return Collections.emptyList();
-        boolean hidePrivate = Settings.Secure.getInt(l.getContentResolver(),
-                "lock_screen_allow_private_notifications", 1) == 0;
         ArrayList<NotifItem> out = new ArrayList<>(Math.min(all.size(), MAX_ITEMS));
         for (int i = 0; i < all.size(); i++) {
             N n = all.get(i);
             if (n.vis == Notification.VISIBILITY_SECRET) continue;
-            String title = n.title, text = n.text;
-            if (hidePrivate && n.vis != Notification.VISIBILITY_PUBLIC) {
-                title = n.app;
-                text = "Notification";
-            }
+            String title = n.title(true), text = n.text(true);
             if (title.length() > 64) title = title.substring(0, 64);
             if (text.length() > 110) text = text.substring(0, 110);
             out.add(new NotifItem(n, title, text));

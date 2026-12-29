@@ -71,6 +71,7 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:resumeWhilePausing="true"
+            android:showWhenLocked="true"
             android:hardwareAccelerated="true"
             android:screenOrientation="nosensor"
             android:windowSoftInputMode="adjustResize|stateAlwaysHidden"
@@ -263,6 +264,22 @@
             android:label="@string/phone"
             android:icon="@mipmap/ic_phone"
             android:taskAffinity="com.f22.iosshell.call"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:theme="@style/AppDark" />
+
+        <!-- A Signal / WhatsApp / Messenger call ringing on the locked phone. -->
+        <activity
+            android:name=".AppCallActivity"
+            android:exported="false"
+            android:label="@string/phone"
+            android:icon="@mipmap/ic_phone"
+            android:taskAffinity="com.f22.iosshell.appcall"
             android:launchMode="singleInstance"
             android:excludeFromRecents="true"
             android:hardwareAccelerated="true"

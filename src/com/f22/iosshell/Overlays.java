@@ -27,6 +27,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.AbsListView;
 import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -563,6 +564,8 @@ final class Spotlight extends Overlay {
     private final Rows rows;
     private final FrameLayout bar;
     private App topHit;
+    private float sx, sy;
+    private boolean tap, scrolling;
 
     Spotlight(final HomeActivity a, boolean az) {
         super(a);
@@ -631,6 +634,16 @@ final class Spotlight extends Overlay {
             return true;
         });
 
+        lv.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView v, int state) {
+                scrolling = state != SCROLL_STATE_IDLE;
+            }
+
+            @Override
+            public void onScroll(AbsListView v, int first, int visible, int total) {}
+        });
+
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, U.dp(38), Gravity.TOP);
         bl.topMargin = a.topInset + U.dp(10);
         addView(bar, bl);
@@ -649,6 +662,59 @@ final class Spotlight extends Overlay {
             WindowInsetsController ic = et.getWindowInsetsController();
             if (ic != null && !closing) ic.show(WindowInsets.Type.ime());
         });
+    }
+
+    /**
+     * A tap on blank space closes Spotlight, as on iOS. Watched here because the list swallows
+     * touches over its whole area; drags and the touch that stops a fling don't count.
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                sx = e.getX();
+                sy = e.getY();
+                tap = !scrolling && blank(sx, sy);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (Math.hypot(e.getX() - sx, e.getY() - sy) > ViewConfiguration.get(a).getScaledTouchSlop()) tap = false;
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                tap = false;
+                break;
+            case MotionEvent.ACTION_UP:
+                if (tap) {
+                    // Cancel rather than release, so a row's side margin doesn't launch its app.
+                    e.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(e);
+                    dismiss();
+                    return true;
+                }
+                break;
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    /** Outside the search field, Cancel, the result rows and the suggestions card. */
+    private boolean blank(float x, float y) {
+        for (int i = 0; i < bar.getChildCount(); i++) {
+            View v = bar.getChildAt(i);
+            float vx = x - bar.getLeft() - v.getLeft(), vy = y - bar.getTop() - v.getTop();
+            if (vx >= 0 && vx < v.getWidth() && vy >= 0 && vy < v.getHeight()) return false;
+        }
+        int i = y < lv.getTop() ? -1 : lv.pointToPosition((int) x, (int) y - lv.getTop());
+        if (i < 0) return true;
+        Row.Data d = rows.getItem(i);
+        // The single-letter A-Z headings are part of the list, not blank space.
+        if (d.type == Row.HEADER) return d.title.length() > 1;
+        float side = U.dp(d.grid != null ? 14 : 16);
+        return x < side || x >= getWidth() - side;
+    }
+
+    /** dispatchTouchEvent decides; this overrides Overlay's dismiss on any release. */
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        return true;
     }
 
     @Override
@@ -694,7 +760,7 @@ final class Spotlight extends Overlay {
                     rows.add(Row.APP, app.label, null, app);
                 }
             } else if (!a.apps.isEmpty()) {
-                rows.add(Row.HEADER, "Siri Suggestions", null, null);
+                rows.add(Row.HEADER, "Suggestions", null, null);
                 Row.Data g = rows.add(Row.APP, null, null, null);
                 g.grid = a.ranked(a.apps);
             }
@@ -772,7 +838,7 @@ final class WidgetSheet extends Overlay {
         topGap = a.topInset + U.dp(44);
         panel = new Panel();
         rows = new Rows(a, this);
-        rows.add(Row.HEADER, "iOS Widgets", null, null);
+        rows.add(Row.HEADER, "Built-in Widgets", null, null);
         for (int k = 0; k < Builtin.NAMES.length; k++) {
             rows.add(Row.WIDGET, Builtin.NAMES[k], Builtin.SUBS[k], null).builtin = k;
         }

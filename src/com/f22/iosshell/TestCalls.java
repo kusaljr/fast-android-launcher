@@ -1,7 +1,12 @@
 package com.f22.iosshell;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,6 +26,36 @@ import android.telecom.TelecomManager;
  * account disabled until `telecom set-phone-account-enabled` switches it on.
  */
 public final class TestCalls extends ConnectionService {
+    static final String APP_CHANNEL = "test_call";
+
+    /** What Signal or WhatsApp post for a call: a category, two buttons and a full screen intent. */
+    static void appCall(Context c, String op, String name) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if ("append".equals(op)) {
+            nm.cancel(APP_CHANNEL, 1);
+            nm.deleteNotificationChannel(APP_CHANNEL);
+            return;
+        }
+        nm.createNotificationChannel(new NotificationChannel(APP_CHANNEL, "Test call", NotificationManager.IMPORTANCE_LOW));
+        boolean ring = "appcall".equals(op);
+        Notification.Builder b = new Notification.Builder(c, APP_CHANNEL).setSmallIcon(android.R.drawable.stat_sys_phone_call)
+                .setContentTitle(name).setContentText(ring ? "Incoming call" : "Ongoing call").setOngoing(true)
+                .setCategory(Notification.CATEGORY_CALL);
+        if (ring) {
+            b.setFullScreenIntent(press(c, "none", name), true);
+            b.addAction(new Notification.Action.Builder(null, "Decline", press(c, "append", name)).build());
+            b.addAction(new Notification.Action.Builder(null, "Answer", press(c, "applive", name)).build());
+        } else {
+            b.addAction(new Notification.Action.Builder(null, "Hang up", press(c, "append", name)).build());
+        }
+        nm.notify(APP_CHANNEL, 1, b.build());
+    }
+
+    private static PendingIntent press(Context c, String op, String name) {
+        return PendingIntent.getBroadcast(c, op.hashCode(), new Intent(c, TestReceiver.class).putExtra("op", op).putExtra("name", name),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
     static PhoneAccountHandle handle(Context c) {
         return new PhoneAccountHandle(new ComponentName(c, TestCalls.class), "loopback");
     }

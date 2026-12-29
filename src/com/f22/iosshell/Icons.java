@@ -8,13 +8,18 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.util.LruCache;
 
+import java.time.LocalDate;
+import java.time.format.TextStyle;
 import java.util.HashSet;
+import java.util.Locale;
 
 /**
  * Bounded cache of finished icon bitmaps: squircle-clipped, soft shadow baked in, decoded
@@ -24,6 +29,7 @@ import java.util.HashSet;
 final class Icons {
     /** Enough for three full pages, the dock and the App Library cards. */
     static final int MAX_ICONS = 112;
+    static final String PATRO_PKG = "com.rudrakx.calendar";
 
     final int S, P, B;
     private final HomeActivity a;
@@ -114,36 +120,54 @@ final class Icons {
         else cache.trimToSize(cache.maxSize() / 2);
     }
 
+    boolean isClock(App app) {
+        return app != null && app.pkg.equals(a.getPackageName())
+                && app.cn != null && app.cn.getClassName().endsWith(".ClockActivity");
+    }
+
+    static boolean isPatro(App app) {
+        return app != null && PATRO_PKG.equals(app.pkg);
+    }
+
     private Bitmap render(App app) {
         try {
-            Drawable d = null;
-            if ("de.baumann.browser".equals(app.pkg)) {
-                try {
-                    PackageManager pm = a.getPackageManager();
-                    d = pm.getApplicationInfo("com.android.chrome", PackageManager.MATCH_DISABLED_COMPONENTS).loadIcon(pm);
-                } catch (Throwable ignored) {
-                }
-            }
-            if (d == null) d = app.info.getIcon(dpi);
-            if (d == null) return null;
             Bitmap src = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(src);
-            if (d instanceof AdaptiveIconDrawable) {
-                // Full-bleed: the layers are 108 units with a 72-unit viewport.
-                AdaptiveIconDrawable ad = (AdaptiveIconDrawable) d;
-                int o = Math.round(S * 0.25f);
-                c.drawColor(0xFFFFFFFF);
-                Drawable back = ad.getBackground(), fore = ad.getForeground();
-                if (back != null) {
-                    back.setBounds(-o, -o, S + o, S + o);
-                    back.draw(c);
-                }
-                if (fore != null) {
-                    fore.setBounds(-o, -o, S + o, S + o);
-                    fore.draw(c);
-                }
+            if (isClock(app)) {
+                drawClockFace(c);
+            } else if (isPatro(app)) {
+                drawPatro(c);
             } else {
-                legacy(d, src, c);
+                Drawable d = null;
+                if ("de.baumann.browser".equals(app.pkg)) {
+                    try {
+                        PackageManager pm = a.getPackageManager();
+                        d = pm.getApplicationInfo("com.android.chrome", PackageManager.MATCH_DISABLED_COMPONENTS).loadIcon(pm);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (d == null) d = app.info.getIcon(dpi);
+                if (d == null) {
+                    src.recycle();
+                    return null;
+                }
+                if (d instanceof AdaptiveIconDrawable) {
+                    // Full-bleed: the layers are 108 units with a 72-unit viewport.
+                    AdaptiveIconDrawable ad = (AdaptiveIconDrawable) d;
+                    int o = Math.round(S * 0.25f);
+                    c.drawColor(0xFFFFFFFF);
+                    Drawable back = ad.getBackground(), fore = ad.getForeground();
+                    if (back != null) {
+                        back.setBounds(-o, -o, S + o, S + o);
+                        back.draw(c);
+                    }
+                    if (fore != null) {
+                        fore.setBounds(-o, -o, S + o, S + o);
+                        fore.draw(c);
+                    }
+                } else {
+                    legacy(d, src, c);
+                }
             }
 
             Bitmap out = Bitmap.createBitmap(B, B, Bitmap.Config.ARGB_8888);
@@ -165,6 +189,62 @@ final class Icons {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** Static iOS Clock dial without hands; live hands are drawn in HomeActivity.drawApp(). */
+    private void drawClockFace(Canvas c) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new LinearGradient(0, 0, 0, S, 0xFF2C2C2E, 0xFF000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, S, S, p);
+        p.setShader(null);
+        float cx = S / 2f, cy = S / 2f, r = S * 0.435f;
+        p.setColor(0xFFFFFFFF);
+        c.drawCircle(cx, cy, r, p);
+        p.setColor(0xFF1C1C1E);
+        p.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
+        p.setTextSize(r * 0.255f);
+        p.setTextAlign(Paint.Align.CENTER);
+        Rect tb = new Rect();
+        for (int i = 1; i <= 12; i++) {
+            String s = String.valueOf(i);
+            p.getTextBounds(s, 0, s.length(), tb);
+            double an = Math.toRadians(i * 30 - 90);
+            float x = cx + (float) Math.cos(an) * r * 0.765f;
+            float y = cy + (float) Math.sin(an) * r * 0.765f - tb.exactCenterY();
+            c.drawText(s, x, y, p);
+        }
+    }
+
+    /** Dynamic Digital Patro icon showing today's Nepali Bikram Sambat weekday and date. */
+    private void drawPatro(Canvas c) {
+        c.drawColor(0xFFFFFFFF);
+        LocalDate today = LocalDate.now();
+        int dow = today.getDayOfWeek().getValue() % 7;
+        Bs bs = Bs.of(today.toEpochDay());
+        String weekday = bs != null ? Bs.DAYS[dow]
+                : today.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH).toUpperCase(Locale.ENGLISH);
+        String day = bs != null ? Bs.num(bs.day) : String.valueOf(today.getDayOfMonth());
+
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextAlign(Paint.Align.CENTER);
+        Rect tb = new Rect();
+
+        // Weekday in iOS Calendar crimson at the top.
+        p.setColor(0xFFFF3B30);
+        p.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
+        float ws = S * 0.175f;
+        p.setTextSize(ws);
+        float maxW = S * 0.84f, mw = p.measureText(weekday);
+        if (mw > maxW) p.setTextSize(ws * maxW / mw);
+        p.getTextBounds(weekday, 0, weekday.length(), tb);
+        c.drawText(weekday, S / 2f, S * 0.24f - tb.exactCenterY(), p);
+
+        // Today's date prominently centered below.
+        p.setColor(0xFF1C1C1E);
+        p.setTypeface(Typeface.create(Typeface.DEFAULT, 400, false));
+        p.setTextSize(S * 0.56f);
+        p.getTextBounds(day, 0, day.length(), tb);
+        c.drawText(day, S / 2f, S * 0.64f - tb.exactCenterY(), p);
     }
 
     /**

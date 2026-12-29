@@ -10,6 +10,7 @@
 
 mod apps;
 mod calc;
+mod calls;
 mod home;
 mod island;
 mod lock;

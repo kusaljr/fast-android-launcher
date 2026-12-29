@@ -90,9 +90,11 @@ final class Media {
  * The morph is one Rust spring (island.rs); Java draws the frame it returns.
  */
 final class Island implements Choreographer.FrameCallback {
-    static final int NONE = 0, RING = 1, ALARM = 2, CALL = 3, TIMER = 4, WATCH = 5, MUSIC = 6;
+    static final int NONE = 0, RING = 1, ALARM = 2, CALL = 3, TIMER = 4, WATCH = 5, MUSIC = 6,
+            APP_RING = 7, APP_CALL = 8; // the same two, for a call inside another app
     private static final int B_DECLINE = 1, B_ACCEPT = 2, B_MUTE = 3, B_SPEAKER = 4, B_END = 5, B_SNOOZE = 6, B_STOP = 7,
-            B_PAUSE = 8, B_CANCEL = 9, B_LAP = 10, B_RUN = 11, B_PREV = 12, B_PLAY = 13, B_NEXT = 14, B_SEEK = 15;
+            B_PAUSE = 8, B_CANCEL = 9, B_LAP = 10, B_RUN = 11, B_PREV = 12, B_PLAY = 13, B_NEXT = 14, B_SEEK = 15,
+            B_APP_DECLINE = 16, B_APP_ACCEPT = 17, B_APP_END = 18;
     private static final int GREEN = 0xFF30D158, ORANGE = 0xFFFF9F0A, RED = 0xFFFF453A, GRAY = 0xFF8E8E93, WHITE = 0xFFFFFFFF;
     /** Spring position at which the pill has drawn back into the notch. */
     private static final float HIDDEN = -0.6f;
@@ -209,8 +211,12 @@ final class Island implements Choreographer.FrameCallback {
     private int want() {
         if (svc.islandBlocked() || W >= H) return NONE;
         if (CallService.ringing() != null && !InCallActivity.visible) return RING;
+        AppCalls.C app = AppCalls.ringing();
+        if (app != null && !AppCallActivity.visible && AppCalls.away(app, svc.front())) return APP_RING;
         if (RingService.inst != null && !AlarmActivity.showing) return ALARM;
         if (CallService.ongoing() && !InCallActivity.visible) return CALL;
+        app = AppCalls.ongoing();
+        if (app != null && !AppCallActivity.visible && AppCalls.away(app, svc.front())) return APP_CALL;
         if (!ClockActivity.visible) {
             if (Chrono.tmState == Chrono.PAUSED || Chrono.tmState == Chrono.RUNNING && Chrono.tmRemaining() > 0) return TIMER;
             if (Chrono.swRunning || kind == WATCH && open() && Chrono.swActive()) return WATCH;
@@ -249,7 +255,7 @@ final class Island implements Choreographer.FrameCallback {
             }
             // A call or an alarm announces itself as a banner; everything else starts as the pill.
             target = 0;
-            if (want == RING || want == ALARM) expand();
+            if (banner()) expand();
             kick();
             svc.redrawBar();
         }
@@ -264,15 +270,22 @@ final class Island implements Choreographer.FrameCallback {
         boolean ring = CallService.ringing() != null;
         if (CallService.current() != null && !InCallActivity.visible && (ring || CallService.ongoing() && svc.keyguard())) {
             CallService.show(svc);
+        } else if (AppCalls.ringing() != null && !AppCallActivity.visible && svc.keyguard()) {
+            AppCalls.show(svc);
         } else if (RingService.inst != null && !AlarmActivity.showing) {
             start(new Intent(svc, AlarmActivity.class));
         }
     }
 
+    /** What announces itself with the open card, and keeps it open. */
+    private boolean banner() {
+        return kind == RING || kind == APP_RING || kind == ALARM;
+    }
+
     /** Compact pill and expanded card for the current activity. */
     private void layout() {
         float notch = cutR > cutL ? cutR - cutL : 0;
-        float side = (kind == MUSIC ? 36 : kind == CALL ? 60 : kind == RING ? 44 : 54) * d;
+        float side = (kind == MUSIC ? 36 : kind == CALL || kind == APP_CALL ? 60 : kind == RING || kind == APP_RING ? 44 : 54) * d;
         float ch = notch > 0 ? Math.max(cutB + 2 * d, 30 * d) - 2 * d : 30 * d;
         float ctop = notch > 0 ? 2 * d : Math.max(2 * d, (sb - ch) / 2);
         geo[0] = notch > 0 ? (cutL + cutR) / 2f : W / 2f;
@@ -346,7 +359,7 @@ final class Island implements Choreographer.FrameCallback {
         target = 1;
         opened = SystemClock.uptimeMillis();
         main.removeCallbacks(autoClose);
-        if (kind != RING && kind != ALARM) main.postDelayed(autoClose, AUTO_CLOSE_MS);
+        if (!banner()) main.postDelayed(autoClose, AUTO_CLOSE_MS);
         kick();
     }
 
@@ -544,6 +557,12 @@ final class Island implements Choreographer.FrameCallback {
             case CALL:
                 CallService.show(svc);
                 break;
+            case APP_RING:
+            case APP_CALL: {
+                AppCalls.C app = kind == APP_RING ? AppCalls.ringing() : AppCalls.ongoing();
+                if (app != null) AppCalls.send(app, app.open);
+                break;
+            }
             case ALARM:
                 start(new Intent(svc, AlarmActivity.class));
                 break;
@@ -572,6 +591,7 @@ final class Island implements Choreographer.FrameCallback {
 
     private void act(int id) {
         MediaController.TransportControls tc = null;
+        AppCalls.C app;
         try {
             if (mc != null) tc = mc.getTransportControls();
         } catch (RuntimeException ignored) {
@@ -579,6 +599,9 @@ final class Island implements Choreographer.FrameCallback {
         switch (id) {
             case B_DECLINE: CallService.decline(null); break;
             case B_ACCEPT: CallService.answer(); break;
+            case B_APP_DECLINE: if ((app = AppCalls.ringing()) != null) AppCalls.send(app, app.decline); break;
+            case B_APP_ACCEPT: if ((app = AppCalls.ringing()) != null) AppCalls.send(app, app.answer); break;
+            case B_APP_END: if ((app = AppCalls.ongoing()) != null) AppCalls.send(app, app.end); break;
             case B_MUTE: CallService.mute(!CallService.muted()); break;
             case B_SPEAKER: CallService.speaker(); break;
             case B_END: CallService.end(); break;
@@ -598,7 +621,7 @@ final class Island implements Choreographer.FrameCallback {
                 break;
             default: break;
         }
-        if (open() && kind != RING && kind != ALARM) {
+        if (open() && !banner()) {
             main.removeCallbacks(autoClose);
             main.postDelayed(autoClose, AUTO_CLOSE_MS);
         }
@@ -697,6 +720,7 @@ final class Island implements Choreographer.FrameCallback {
             int ink = ORANGE;
             switch (kind) {
                 case RING:
+                case APP_RING:
                     G.draw(c, G.PHONE, xl, cy, 16 * d, tint(GREEN, al));
                     wave(c, xr, cy, 1, tint(GREEN, al));
                     return;
@@ -708,6 +732,15 @@ final class Island implements Choreographer.FrameCallback {
                     Ui.font(13.5f, U.semi, tint(ink, al));
                     c.drawText(e < 0 ? "\u2026" : Core.time(e, Core.FMT_CALL), l + 27 * d, cy + 4.8f * d, Ui.tp);
                     wave(c, xr, cy, ink == GREEN && e >= 0 ? 1 : 0, tint(ink, al));
+                    return;
+                }
+                case APP_CALL: {
+                    AppCalls.C app = AppCalls.ongoing();
+                    if (app == null) return;
+                    G.draw(c, G.PHONE, l + 17 * d, cy, 14 * d, tint(GREEN, al));
+                    Ui.font(13.5f, U.semi, tint(GREEN, al));
+                    c.drawText(app.since == 0 ? "Call" : AppCalls.elapsed(app), l + 27 * d, cy + 4.8f * d, Ui.tp);
+                    wave(c, xr, cy, 1, tint(GREEN, al));
                     return;
                 }
                 case MUSIC:
@@ -807,6 +840,27 @@ final class Island implements Choreographer.FrameCallback {
                         disc(c, B_END, G.PHONE_DOWN, bx, cy, RED, WHITE, al);
                         disc(c, B_SPEAKER, G.SPEAKER, bx - step, cy, spk ? WHITE : 0xFF3A3A3C, spk ? 0xFF000000 : WHITE, al);
                         disc(c, B_MUTE, G.MIC_OFF, bx - 2 * step, cy, mute ? WHITE : 0xFF3A3A3C, mute ? 0xFF000000 : WHITE, al);
+                    }
+                    break;
+                }
+                case APP_RING:
+                case APP_CALL: {
+                    AppCalls.C app = kind == APP_RING ? AppCalls.ringing() : AppCalls.ongoing();
+                    if (app == null) return;
+                    p.setColor(U.alpha(0xFF000000, al)); // only the alpha counts
+                    c.drawBitmap(app.chip, l + 18 * d, cy - 22 * d, p);
+                    p.setColor(0xFF000000);
+                    String sub = app.app + (app.video ? " Video" : " Audio");
+                    if (kind == APP_RING) {
+                        caption(c, "Incoming Call", null, GREEN, al);
+                        lines(c, app.name, sub, tx, cy, bx - (app.decline != null ? step : 0) - 30 * d - tx, GRAY, al);
+                        disc(c, B_APP_ACCEPT, G.PHONE, bx, cy, GREEN, WHITE, al);
+                        if (app.decline != null) disc(c, B_APP_DECLINE, G.PHONE_DOWN, bx - step, cy, RED, WHITE, al);
+                    } else {
+                        caption(c, "Call", AppCalls.elapsed(app), GREEN, al);
+                        lines(c, app.name, sub, tx, cy, bx - 30 * d - tx, GRAY, al);
+                        // Muting and the speaker are the app's own: a tap on the card opens it.
+                        if (app.end != null) disc(c, B_APP_END, G.PHONE_DOWN, bx, cy, RED, WHITE, al);
                     }
                     break;
                 }
@@ -911,7 +965,7 @@ final class Island implements Choreographer.FrameCallback {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             float x = e.getX() - (getWidth() / 2f - geo[0]), y = e.getY();
-            boolean banner = kind == RING || kind == ALARM;
+            boolean banner = banner();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_OUTSIDE:
                     if (!banner) collapse();

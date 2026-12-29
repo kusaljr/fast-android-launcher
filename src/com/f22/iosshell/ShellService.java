@@ -175,7 +175,9 @@ public final class ShellService extends AccessibilityService {
         ShellService s = inst;
         if (s != null && s.left != null) {
             s.watchLock();
-            Island.sync(); // also on a wake that stays locked: a call or alarm goes full screen
+            // Also on a wake that stays locked: a call or alarm goes full screen. The call screen follows
+            // the lock state too, for the caller's name.
+            AppCalls.changed();
         }
     }
 
@@ -192,6 +194,11 @@ public final class ShellService extends AccessibilityService {
 
     boolean keyguard() {
         return LockController.covering() || km.isKeyguardLocked();
+    }
+
+    /** The phone is locked, or our Lock Screen covers it: notification content must stay hidden. */
+    static boolean lockedDown(Context c) {
+        return LockController.covering() || c.getSystemService(KeyguardManager.class).isKeyguardLocked();
     }
 
     String front() {

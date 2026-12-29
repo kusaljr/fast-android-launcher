@@ -1355,14 +1355,14 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         return (s / 86400) + "d";
     }
 
-    private void layoutCard(N n) {
+    private void layoutCard(N n, boolean locked) {
         float tw = info[11] - 62 * d - 14 * d;
         g.pText.setTypeface(Glass.MED);
         g.pText.setTextSize(15.5f * d);
-        n.t1 = fit(n.title, tw);
+        n.t1 = fit(n.title(locked), tw);
         g.pText.setTypeface(Glass.REG);
         g.pText.setTextSize(14 * d);
-        String body = n.text;
+        String body = n.text(locked);
         n.l1 = n.l2 = null;
         n.lines = 0;
         if (!body.isEmpty()) {
@@ -1380,14 +1380,18 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         }
         n.h = (62 + 18 * n.lines) * d;
         n.laid = true;
+        n.laidHidden = locked;
     }
 
     void rebuild(boolean animate) {
-        nCards = ccOnly ? 0 : ShellNotifications.snapshot(cards);
+        // Notification Center is not reachable while locked (ShellService.syncLock takes the sheet away,
+        // and the Lock Screen's own is ccOnly), but should that ever slip, it slips without content.
+        boolean locked = ccOnly || ShellService.lockedDown(ctx);
+        nCards = ccOnly ? 0 : ShellNotifications.snapshot(cards, locked);
         boolean missing = false;
         for (int i = 0; i < nCards; i++) {
             N n = cards[i];
-            if (!n.laid) layoutCard(n);
+            if (!n.laid || n.laidHidden != locked) layoutCard(n, locked);
             n.ago = ago(n.when);
             if (n.icon == null) {
                 n.icon = iconCache.get(n.pkg);
@@ -1633,7 +1637,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         float cx = W / 2f, empty = o[21];
         g.text(c, date, cx, info[6], 19 * d, Glass.MED, Glass.WHITE, 0.9f, Paint.Align.CENTER);
         g.text(c, time, cx, info[7], 88 * d, Glass.LIGHT, Glass.WHITE, 1, Paint.Align.CENTER);
-        g.text(c, "Notification Centre", info[10] + 8 * d, info[8], 20 * d, Glass.MED, Glass.WHITE,
+        g.text(c, "Notification Center", info[10] + 8 * d, info[8], 20 * d, Glass.MED, Glass.WHITE,
                 (1 - empty) * 0.96f, Paint.Align.LEFT);
 
         if (o[22] > 0.5f) {

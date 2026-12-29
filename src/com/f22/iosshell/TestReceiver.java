@@ -9,6 +9,7 @@ import android.util.Log;
  * Drives {@link TestCalls} from ADB (the manifest restricts senders to holders of DUMP):
  *   am broadcast -n com.f22.iosshell/.TestReceiver --es op register|unregister
  *   am broadcast -n com.f22.iosshell/.TestReceiver --es op incoming --es number 5550100
+ *   am broadcast -n com.f22.iosshell/.TestReceiver --es op appcall|applive|append --es name Asha
  */
 public final class TestReceiver extends BroadcastReceiver {
     @Override
@@ -17,6 +18,7 @@ public final class TestReceiver extends BroadcastReceiver {
         try {
             if ("register".equals(op)) TestCalls.register(c, true);
             else if ("unregister".equals(op)) TestCalls.register(c, false);
+            else if (op != null && op.startsWith("app")) TestCalls.appCall(c, op, String.valueOf(i.getStringExtra("name")));
             else if ("incoming".equals(op)) TestCalls.incoming(c, String.valueOf(i.getStringExtra("number")));
         } catch (RuntimeException e) {
             Log.w("IosShell", "test call: " + e);

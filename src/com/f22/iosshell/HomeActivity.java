@@ -51,8 +51,11 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import java.lang.ref.WeakReference;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -110,9 +113,49 @@ public final class HomeActivity extends Activity {
     /** Between onStart and onStop: the shell must not trim the GL context this window draws with. */
     static volatile boolean shown;
 
+    // ------------------------------------------------------------- behind the Lock Screen
+
+    private static WeakReference<HomeActivity> current = new WeakReference<>(null);
+    /** Nothing of Home may be seen or touched: the window is wallpaper only, and allowed over the keyguard. */
+    private boolean veiled;
+
+    /** See {@link LockController#homeVeiled}. The content goes before the permission is given. */
+    static void veil() {
+        HomeActivity a = current.get();
+        if (a == null || a.veiled) return;
+        a.veiled = true;
+        a.root.setVisibility(View.INVISIBLE);
+        a.setShowWhenLocked(true);
+    }
+
+    /** Back to an ordinary Home, the permission going before the content returns. */
+    static void unveil() {
+        HomeActivity a = current.get();
+        if (a == null || !a.veiled) return;
+        a.ui.removeCallbacks(a.toLock);
+        a.setShowWhenLocked(false);
+        a.root.setVisibility(View.VISIBLE);
+        a.veiled = false;
+        if (a.resumed) a.clockTick.run();
+    }
+
+    private final Runnable toLock = () -> {
+        if (this.resumed && veiled && !LockController.reclaimToLock(this)) unveil();
+    };
+
+    /** The Camera has left the screen: the Lock Screen can come back over the bare wallpaper. */
+    @Override
+    public void onEnterAnimationComplete() {
+        super.onEnterAnimationComplete();
+        if (LockController.isCameraFromLock()) toLock.run();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // The manifest says true, so that a Home created by a gesture on the locked phone is not preceded
+        // by the stock keyguard; whether that holds is decided here, before there is anything to see.
+        if (!LockController.homeVeiled()) setShowWhenLocked(false);
         Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
         U.init(this, bounds.width(), bounds.height());
 
@@ -155,6 +198,8 @@ public final class HomeActivity extends Activity {
                 geom();
             }
         };
+        current = new WeakReference<>(this);
+        if (LockController.homeVeiled()) veil();
         root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets s = in.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
             Insets n = in.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars());
@@ -189,6 +234,11 @@ public final class HomeActivity extends Activity {
         loadWallpaper();
         la.registerCallback(packages, ui);
         registerReceiver(wallpaperChanged, new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED));
+        IntentFilter df = new IntentFilter(Intent.ACTION_DATE_CHANGED);
+        df.addAction(Intent.ACTION_TIME_CHANGED);
+        df.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(dateChanged, df);
+        lastDay = LocalDate.now().toEpochDay();
     }
 
     // ---------------------------------------------------------------- geometry
@@ -384,6 +434,7 @@ public final class HomeActivity extends Activity {
             float p = U.pad * f;
             U.r.set(left - p, top - p, left + size + p, top + size + p);
             c.drawBitmap(b, null, U.r, dimmed ? U.dim : U.bmp);
+            if (icons.isClock(app)) drawClockHands(c, cx, cy, size * 0.435f, dimmed);
         } else {
             c.save();
             c.translate(left, top);
@@ -411,6 +462,90 @@ public final class HomeActivity extends Activity {
         U.stroke.setStrokeWidth(U.dp(2.2f));
         c.drawLine(cx - U.dp(4.6f), cy, cx + U.dp(4.6f), cy, U.stroke);
     }
+
+    /** Live hour, minute and second hands over the cached Clock icon dial. */
+    private static void drawClockHands(Canvas c, float cx, float cy, float r, boolean dimmed) {
+        Calendar now = Calendar.getInstance();
+        float sec = now.get(Calendar.SECOND);
+        float min = now.get(Calendar.MINUTE) + sec / 60f;
+        float hr = (now.get(Calendar.HOUR_OF_DAY) % 12) + min / 60f;
+        int ink = dimmed ? 0xFF121214 : 0xFF1C1C1E;
+        int orange = dimmed ? 0xFFA86200 : 0xFFFF9500;
+        int pin = dimmed ? 0xFFA8A8A8 : 0xFFFFFFFF;
+        clockHand(c, cx, cy, hr * 30f, r * 0.52f, r * 0.088f, ink);
+        clockHand(c, cx, cy, min * 6f, r * 0.80f, r * 0.068f, ink);
+        U.fill.setColor(ink);
+        c.drawCircle(cx, cy, r * 0.062f, U.fill);
+        double an = Math.toRadians(sec * 6f - 90f);
+        float sx = (float) Math.cos(an), sy = (float) Math.sin(an);
+        U.stroke.setColor(orange);
+        U.stroke.setStrokeWidth(Math.max(1.2f, r * 0.026f));
+        c.drawLine(cx - sx * r * 0.18f, cy - sy * r * 0.18f, cx + sx * r * 0.86f, cy + sy * r * 0.86f, U.stroke);
+        U.fill.setColor(orange);
+        c.drawCircle(cx, cy, r * 0.044f, U.fill);
+        U.fill.setColor(pin);
+        c.drawCircle(cx, cy, r * 0.018f, U.fill);
+    }
+
+    private static void clockHand(Canvas c, float cx, float cy, float deg, float len, float w, int color) {
+        double an = Math.toRadians(deg - 90f);
+        float sx = (float) Math.cos(an), sy = (float) Math.sin(an);
+        U.stroke.setColor(color);
+        U.stroke.setStrokeWidth(w * 0.44f);
+        c.drawLine(cx, cy, cx + sx * len * 0.24f, cy + sy * len * 0.24f, U.stroke);
+        U.stroke.setStrokeWidth(w);
+        c.drawLine(cx + sx * len * 0.18f, cy + sy * len * 0.18f, cx + sx * len, cy + sy * len, U.stroke);
+    }
+
+    private boolean resumed;
+    private long lastDay;
+
+    private final BroadcastReceiver dateChanged = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            checkDate(true);
+        }
+    };
+
+    private void checkDate(boolean force) {
+        long day = LocalDate.now().toEpochDay();
+        if (force || day != lastDay) {
+            lastDay = day;
+            icons.forget(Icons.PATRO_PKG);
+            invalidateTree(root);
+        }
+    }
+
+    private boolean pageHasClock(int page) {
+        for (Item it : items) {
+            if (it.type == Item.APP && it.page == page && icons.isClock(it.app)) return true;
+        }
+        return false;
+    }
+
+    private boolean dockHasClock() {
+        for (App a : dock) if (icons.isClock(a)) return true;
+        return false;
+    }
+
+    private final Runnable clockTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            checkDate(false);
+            if (overlayOpen()) {
+                invalidateTree(host);
+            } else if (ws.cur >= ws.pages.size()) {
+                View g = ws.lib.getChildAt(0);
+                if (g != null) g.invalidate();
+            } else {
+                if (pageHasClock(ws.cur)) ws.pages.get(ws.cur).invalidate();
+                if (dockHasClock()) dockView.invalidate();
+            }
+            ui.removeCallbacks(this);
+            ui.postDelayed(this, 1000 - System.currentTimeMillis() % 1000 + 8);
+        }
+    };
 
     // ------------------------------------------------------------ app model
 
@@ -1444,13 +1579,34 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (veiled) {
+            if (LockController.homeVeiled()) {
+                // Normally the Lock Screen is on its way back already; this is for when nothing brought it.
+                ui.removeCallbacks(toLock);
+                ui.postDelayed(toLock, LockController.isCameraFromLock() ? 400 : 700);
+                return;
+            }
+            unveil();
+        }
+        checkDate(false);
+        clockTick.run();
         // Back before the launcher was ever stopped (Recents dismissed at once).
         if (swSent) swBack.run();
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        ui.removeCallbacks(clockTick);
+        ui.removeCallbacks(toLock);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (veiled) return;
         // HOME straight after the system took a bottom-edge swipe from us: the user swiped
         // up on the Home Screen. On a home page that opens the App Switcher, as on iOS.
         boolean swipe = edgeTaken && SystemClock.uptimeMillis() - edgeAt < 1500;
@@ -1477,8 +1633,12 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        ui.removeCallbacks(toLock);
+        if (current.get() == this) current = new WeakReference<>(null);
         la.unregisterCallback(packages);
         unregisterReceiver(wallpaperChanged);
+        unregisterReceiver(dateChanged);
+        ui.removeCallbacks(clockTick);
         ui.removeCallbacks(preload);
         ui.removeCallbacks(prewarm);
         bg.getLooper().quitSafely();

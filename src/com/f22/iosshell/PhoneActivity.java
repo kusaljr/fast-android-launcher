@@ -973,7 +973,7 @@ final class ContactEditor extends LinearLayout {
         gap.topMargin = U.dp(24);
         body.addView(phones, gap);
         TextView more = new TextView(a);
-        more.setText("add phone");
+        more.setText("Add Phone");
         more.setTextColor(a.tint);
         more.setTextSize(TypedValue.COMPLEX_UNIT_PX, 17 * U.d);
         more.setGravity(Gravity.CENTER_VERTICAL);

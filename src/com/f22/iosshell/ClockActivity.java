@@ -279,7 +279,7 @@ final class WorldPage extends LinearLayout implements ClockActivity.Tab {
                 Calendar there = Calendar.getInstance(z), local = Calendar.getInstance(here);
                 int dd = (there.get(Calendar.YEAR) - local.get(Calendar.YEAR)) * 400 + there.get(Calendar.DAY_OF_YEAR) - local.get(Calendar.DAY_OF_YEAR);
                 String rel = (dd == 0 ? "Today" : dd > 0 ? "Tomorrow" : "Yesterday") + ", " + (diff >= 0 ? "+" : "\u2212") + ad / 60
-                        + (ad % 60 != 0 ? ":" + (ad % 60 < 10 ? "0" : "") + ad % 60 : "") + "HRS";
+                        + (ad % 60 != 0 ? ":" + (ad % 60 < 10 ? "0" : "") + ad % 60 : "") + (ad == 60 ? "HR" : "HRS");
                 Ui.font(15, U.regular, T.label2);
                 c.drawText(rel, 16 * d, 32 * d, Ui.tp);
                 String ap = Alarms.ampm(a, there.get(Calendar.HOUR_OF_DAY));
