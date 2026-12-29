@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">iOS Shell</string>
+    <string name="a11y_desc">Draws the Liquid Glass Control Center (swipe down from the top-right), Notification Center (top-left) and iOS status bar above other apps, and lets a swipe up on the Home Screen open the App Switcher. It cannot read screen content.</string>
+    <string name="phone">Phone</string>
+    <string name="notes">Notes</string>
+    <string name="clock">Clock</string>
+    <string name="calc">Calculator</string>
+</resources>

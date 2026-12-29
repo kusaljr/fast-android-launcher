@@ -1,0 +1,206 @@
+package com.f22.iosshell;
+
+import java.util.Calendar;
+
+/**
+ * The whole JNI surface of libiosshell.so (rust_core/src): one library and one class for the
+ * Home Screen, the Liquid Glass shade and the Lock Screen.
+ */
+final class Core {
+    static {
+        System.loadLibrary("iosshell");
+    }
+
+    private Core() {}
+
+    // ───────────────────────── shared (sys.rs) ─────────────────────────
+
+    /**
+     * The one spring. Advances state = {position, velocity} in place with the exact closed-form
+     * solution of a damped spring (stable at any frame time). omega = sqrt(stiffness); zeta >= 1 is
+     * critically damped. Returns 1 while moving; at rest the state is snapped onto the target.
+     */
+    static native int nativeSpring(float[] state, float target, float omega, float zeta, float dt, float eps);
+
+    /** Home Screen form: stiffness instead of omega; true once at rest. */
+    static boolean spring(float[] state, float target, float stiffness, float zeta, float dt, float eps) {
+        return nativeSpring(state, target, (float) Math.sqrt(stiffness), zeta, dt, eps) == 0;
+    }
+
+    /** Lock Screen form: stiffness + damping coefficient, never reports rest. */
+    static void lockSpring(float[] state, float target, float stiffness, float damping, float dt) {
+        float omega = (float) Math.sqrt(stiffness);
+        nativeSpring(state, target, omega, damping / (2f * omega), dt, 0f);
+    }
+
+    /** UIScrollView's rubber band: signed distance past an edge, approaching dim. */
+    static native float nativeRubber(float over, float dim);
+
+    /** Hands the allocator's free pages back to the kernel (bionic M_PURGE). */
+    static native void nativeTrim();
+
+    // ───────────────────────── Home Screen (home.rs) ─────────────────────────
+
+    /** Indices into {@code labels}, best match first. */
+    static native int[] nativeSearchApps(String[] labels, String[] pkgs, String query);
+
+    /** Superellipse (n = 4.6) outline as x0,y0,x1,y1,... in a size x size box. */
+    static native float[] nativeSquirclePoints(float size, int segments);
+
+    /** In-place frosted-glass blur + saturation boost of an ARGB buffer. */
+    static native void nativeBlur(int[] argb, int w, int h, int radius, float saturation);
+
+    /** 0 Social, 1 Finance, 2 Entertainment, 3 Utilities, 4 Productivity, 5 Other. */
+    static native int nativeAppCategory(String pkg, String label, int systemCategory);
+
+    // ───────────────────────── bundled apps (calc.rs, apps.rs) ─────────────────────────
+
+    /** Evaluates a calculator expression into out[0]. 0 ok, 1 syntax error, 2 undefined / overflow. */
+    static native int nativeCalc(String expr, int deg, double[] out);
+
+    /** Display form: at most sig (1..15) significant digits, optional thousands separators, d.dddE±x when it will not fit. */
+    static native String nativeCalcFmt(double v, int sig, int group);
+
+    /** Keypad (T9) matches of the typed digits against contact names and numbers, best first. */
+    static native int[] nativeT9(String[] names, String[] numbers, String digits);
+
+    /** Full-text search: pairs of (note index, offset of the first hit in the body or -1), best first. */
+    static native int[] nativeSearchNotes(String[] titles, String[] bodies, String query);
+
+    /** out = {words, characters, lines}. */
+    static native void nativeTextStats(String text, int[] out);
+
+    static final int FMT_STOPWATCH = 0, FMT_COUNTDOWN = 1, FMT_CALL = 2, FMT_TENTHS = 3;
+
+    /** Writes a duration into out without allocating; returns the length. */
+    static native int nativeFmtTime(long nanos, int mode, char[] out);
+
+    /** Fastest lap | slowest lap << 16 among the first n, or -1 when there is nothing to compare. */
+    static native int nativeLapStats(long[] laps, int n);
+
+    /** Days until an alarm next rings. dow 0 = Sunday, bit d of mask repeats on day d, mask 0 = once. */
+    static native int nativeNextAlarm(int dow, int nowMin, int alarmMin, int mask);
+
+    private static final char[] TIME = new char[24];
+
+    /** UI thread only. */
+    static String time(long nanos, int mode) {
+        return new String(TIME, 0, nativeFmtTime(nanos, mode, TIME));
+    }
+
+    // ───────────────────────── Dynamic Island (island.rs) ─────────────────────────
+
+    /**
+     * Steps the morph spring state = {p, v} towards target (0 compact, 1 expanded) and writes
+     * out = {left, top, right, bottom, radius, compactAlpha, expandedAlpha, expandedScale} for
+     * geo = {cx, compactW, compactH, compactTop, expandedW, expandedH, expandedTop, expandedRadius}.
+     * Returns 1 while moving.
+     */
+    static native int nativeIsland(float[] state, float target, float dt, float[] geo, float[] out);
+
+    /** Equalizer / waveform bar heights (0..1) at time t; energy 1 playing, 0 flat. */
+    static native void nativeBars(float t, float energy, float[] out);
+
+    // ───────────────────────── Liquid Glass shade (shade.rs) ─────────────────────────
+
+    static final int N_EL = 20, MAXN = 24, MAXS = 64;
+    static final int HDR = 32, EL = 8, CARD_BASE = HDR + N_EL * EL, CARD = 7;
+    /** Focus card block: on, x, y, w, h, radius, recede, hot row, hot glow, full w, full h, header h,
+     *  row h, full x, full y, opening. */
+    static final int FOCUS_BASE = CARD_BASE + MAXN * CARD, FOCUS_LEN = 16;
+    static final int OUT_LEN = FOCUS_BASE + FOCUS_LEN;
+
+    static final int POD = 0, AIR = 1, CELL = 2, WIFI = 3, BT = 4, MEDIA = 5, PREV = 6, PLAY = 7,
+            NEXT = 8, BRIGHT = 9, VOL = 10, FLASH = 11, ROT = 12, DND = 13, BATT = 14, CAM = 15,
+            CALC = 16, CLOCK = 17, SETT = 18, CLEAR = 19;
+
+    static final int EV_OPEN = 1, EV_TAP = 2, EV_TAP_CARD = 3, EV_SLIDER = 4, EV_SLIDER_END = 5,
+            EV_PRESS = 6, EV_FOCUS = 7, EV_FOCUS_HOT = 8;
+    static final int F_ANIM = 1, F_CLOSED = 2, F_DISMISS = 4, F_CONTENT = 8, F_FOCUS = 16;
+
+    static final int SIDE_NC = 1, SIDE_CC = 2;
+
+    /** Lays out both pages for a screen; fills info[16] with the shared metrics. */
+    static native void nativeInit(float w, float h, float density, float statusBar, float[] info);
+
+    /** Gesture state machine. src: 0 sheet, 1 left edge strip, 2 right edge strip. Returns an EV_* word. */
+    static native int nativeTouch(int src, int action, float x, float y, long timeMs);
+
+    /** Steps every spring and writes the frame block. Returns F_* flags. */
+    static native int nativeFrame(long frameTimeNanos, float[] out);
+
+    /** Liquid edge as two triangle grids (erase grid, then glass lip grid), see shade.rs. */
+    static final int MESH_COLS = 33, MESH_ER = 3, MESH_GR = 8;
+
+    static native void nativeEdgeMesh(float[] eraseV, int[] eraseC, float[] lipV, int[] lipC);
+
+    static native void nativeOpen(int side);
+
+    static native void nativeClose(int instant);
+
+    /**
+     * The finger has rested on a control: takes the press off the tap path. Returns the control id
+     * (for a slider, its value x 10000 in the bits above 8), or -1 if there is nothing to expand.
+     */
+    static native int nativeLongPress();
+
+    /** Grows a glass card with {@code rows} action rows out of the control; re-fits it if already open. */
+    static native void nativeFocusOpen(int id, int rows);
+
+    static native void nativeFocusClose();
+
+    static native void nativeSetActive(int id, int on, int instant);
+
+    static native void nativeSetSlider(int slider, float value, int instant);
+
+    static native void nativeSetCards(int n, int[] ids, float[] heights, int[] flags, int animate);
+
+    static native int nativePollDismiss(int[] outIds);
+
+    static native void nativeClearAll();
+
+    static native int nativeSquirclePath(float w, float h, float r, float[] out);
+
+    static native int nativeIconPath(int id, float[] out);
+
+    static native void nativeSortNotifications(int n, int[] bucket, int[] pkg, long[] when, int[] order);
+
+    static native float nativeCurve(int dir, float v);
+
+    /**
+     * Reads a screenshot's HardwareBuffer directly (AHardwareBuffer_lock), box-downsamples it to
+     * fw x fh, frosts it, and writes ARGB into out. No Bitmap copy and no GPU context involved.
+     */
+    static native int nativeFrostBuffer(android.hardware.HardwareBuffer hb, int[] out, int fw, int fh, int radius);
+
+    /** Status-bar tint straight from a screenshot buffer: 1 dark glyphs, 0 light, -1 unreadable. */
+    static native int nativeBarTintBuffer(android.hardware.HardwareBuffer hb, int statusBar, int logicalW, int wasDark);
+
+    // ───────────────────────── Lock Screen + calendar (lock.rs) ─────────────────────────
+
+    /** out = {contentAlpha, contentScale, cardParallax, scrimFade, controlsAlpha}. */
+    static native void nativeSwipeChoreography(float progress, float[] out);
+
+    /** Rectangle with superellipse corners as x0,y0,x1,y1,..., clockwise. */
+    static native float[] nativeRoundSquircle(float left, float top, float right, float bottom,
+            float radius, float exponent, int samplesPerCorner);
+
+    /** See lock.rs for the array layouts. */
+    static native float nativeLayoutCards(float[] in, int apps, int rest, float p, float scroll,
+            float restBottom, float listTop, float cardH, float gap, float peek, float header, float[] out);
+
+    /** One frame of list momentum on state = {position, velocity}, in place. */
+    static native void nativeScrollStep(float[] state, float max, float dt);
+
+    /** "Monday, Dec 28 · १३ पुष". month 1..12, dayOfWeek 0 = Sunday. */
+    static native String nativeFormatDate(int year, int month, int day, int dayOfWeek);
+
+    /** Bikram Sambat date: out = {year, month 0..11, day, month length}; 0 when outside the table. */
+    static native int nativeBs(long epochDay, int[] out);
+
+    static String formatDateNow() {
+        Calendar cal = Calendar.getInstance();
+        return nativeFormatDate(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.DAY_OF_WEEK) - 1);
+    }
+}

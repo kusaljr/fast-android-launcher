@@ -1,0 +1,325 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.f22.iosshell"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <!-- Targets API 28 on purpose: it keeps the one-tap Wi-Fi / Bluetooth toggles
+         (WifiManager.setWifiEnabled, BluetoothAdapter.enable) and the hidden GPU trim the shade
+         relies on. Do not raise it without replacing those. -->
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="28" />
+
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+
+    <!-- Home Screen: every launchable app and widget provider; the system uninstall dialog. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- WallpaperManager.getDrawable(), only to build the blurred backdrop of the frosted glass.
+         Optional: without it the glass falls back to plain translucent tints. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Control Center: brightness slider + rotation lock, Do Not Disturb, connectivity pod. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Phone: contacts, the call log, placing and answering calls as the default dialer. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.WRITE_CALL_LOG" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- Screen off against the ear during a call. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Clock: exact alarms that survive a reboot, and the ringing service. Calls and alarms
+         both announce themselves with a full-screen notification when the phone is locked. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Not for overlays: holding this exempts the Lock Screen launch at screen-off from
+         Android 10+ background-activity-launch blocking. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Hardware acceleration is OFF by default so the always-on edge strips never create a GPU
+         context; the activities and the shade's sheet window opt in. -->
+    <application
+        android:name=".LockController"
+        android:label="@string/app"
+        android:icon="@mipmap/ic"
+        android:hardwareAccelerated="false"
+        android:extractNativeLibs="false"
+        android:allowBackup="false"
+        android:supportsRtl="false">
+
+        <!-- Home Screen. Not in the app list itself: "iOS Shell" there is the control panel. -->
+        <activity
+            android:name=".HomeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:clearTaskOnLaunch="true"
+            android:stateNotNeeded="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:resumeWhilePausing="true"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Deliberately not excludeFromRecents: Android destroys such a task the moment anything
+             covers it (camera, alarm), which would uncover the stock lockscreen afterwards. It
+             never shows in Recents anyway, since the task is removed on unlock. -->
+        <activity
+            android:name=".LockActivity"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:taskAffinity="com.f22.iosshell.lock"
+            android:theme="@style/LockTheme" />
+
+        <!-- ───────── Bundled apps: each its own launcher entry, icon and task ───────── -->
+
+        <activity
+            android:name=".CalcActivity"
+            android:exported="true"
+            android:label="@string/calc"
+            android:icon="@mipmap/ic_calc"
+            android:taskAffinity="com.f22.iosshell.calc"
+            android:launchMode="singleTask"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/AppDark">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.APP_CALCULATOR" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".NotesActivity"
+            android:exported="true"
+            android:label="@string/notes"
+            android:icon="@mipmap/ic_notes"
+            android:taskAffinity="com.f22.iosshell.notes"
+            android:launchMode="singleTask"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/AppNotes">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ClockActivity"
+            android:exported="true"
+            android:label="@string/clock"
+            android:icon="@mipmap/ic_clock"
+            android:taskAffinity="com.f22.iosshell.clock"
+            android:launchMode="singleTask"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/AppDark">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SHOW_ALARMS" />
+                <action android:name="android.intent.action.SHOW_TIMERS" />
+                <action android:name="android.intent.action.SET_ALARM" />
+                <action android:name="android.intent.action.SET_TIMER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- The ringing alarm / finished timer, over the Lock Screen. -->
+        <activity
+            android:name=".AlarmActivity"
+            android:exported="false"
+            android:label="@string/clock"
+            android:icon="@mipmap/ic_clock"
+            android:taskAffinity="com.f22.iosshell.alarm"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:theme="@style/AppDark" />
+
+        <service android:name=".RingService" android:exported="false" android:label="@string/clock" />
+
+        <!-- Alarm / timer wake-ups and the ringing notification's buttons: our own PendingIntents only. -->
+        <receiver android:name=".ClockReceiver" android:exported="false" />
+
+        <!-- Re-arming after anything that makes AlarmManager forget. -->
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Phone. The three DIAL / VIEW filters and the in-call service below are exactly what
+             android.app.role.DIALER requires of its holder. -->
+        <activity
+            android:name=".PhoneActivity"
+            android:exported="true"
+            android:label="@string/phone"
+            android:icon="@mipmap/ic_phone"
+            android:taskAffinity="com.f22.iosshell.phone"
+            android:launchMode="singleTask"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/AppPhone">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tel" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="voicemail" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.CALL_BUTTON" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="vnd.android.cursor.dir/calls" />
+            </intent-filter>
+        </activity>
+
+        <!-- The full-screen call, over the Lock Screen. Unlocked, the Dynamic Island shows the call
+             and this opens only when the user taps into it. -->
+        <activity
+            android:name=".InCallActivity"
+            android:exported="false"
+            android:label="@string/phone"
+            android:icon="@mipmap/ic_phone"
+            android:taskAffinity="com.f22.iosshell.call"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:theme="@style/AppDark" />
+
+        <service
+            android:name=".CallService"
+            android:exported="true"
+            android:label="@string/phone"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
+
+        <!-- Call notification buttons and "Remind Me": our own PendingIntents only. -->
+        <receiver android:name=".CallReceiver" android:exported="false" />
+
+        <!-- Loopback calling account for testing the call UI from ADB (see TestCalls). Inert until
+             registered, and only a holder of DUMP (the shell) can register it. -->
+        <service
+            android:name=".TestCalls"
+            android:exported="true"
+            android:label="Loopback test"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".TestReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+
+        <service
+            android:name=".ShellService"
+            android:exported="true"
+            android:label="@string/app"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/a11y" />
+        </service>
+
+        <service
+            android:name=".ShellNotifications"
+            android:exported="true"
+            android:label="@string/app"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
