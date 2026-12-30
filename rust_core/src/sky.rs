@@ -217,11 +217,28 @@ fn kept(day: i64, m: i32, k: i32, at: At) -> bool {
 const HEAD: usize = 35;
 const MONTH: usize = HEAD + 40;
 
-/// One month of the Nepali calendar: [first day since 1970, days, number of events, a tithi 0..29 for
-/// each of up to 32 days, then day << 8 | event for each event].
-fn month(year: i32, month: i32) -> Option<[i32; MONTH]> {
-    let first = month_start(year, month)?;
-    let (_, _, _, len) = bs_of(first)?;
+/// Gregorian years the calendar opens. The Moon would allow more; Nepal's clocks stood elsewhere before 1986.
+const AD_YEARS: core::ops::RangeInclusive<i32> = 2000..=2099;
+
+/// First day and length of a month 0..=11, Gregorian or Nepali.
+fn span(ad: bool, year: i32, month: i32) -> Option<(i64, i32)> {
+    if !ad {
+        let first = month_start(year, month)?;
+        return Some((first, bs_of(first)?.3));
+    }
+    if !(0..12).contains(&month) || !AD_YEARS.contains(&year) {
+        return None;
+    }
+    let first = days_from_civil(year, month + 1, 1);
+    let next = if month == 11 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, month + 2, 1) };
+    Some((first, (next - first) as i32))
+}
+
+/// One month of either calendar: [first day since 1970, days, number of events, a tithi 0..29 for
+/// each of up to 32 days, then day << 8 | event for each event]. Days the Nepali table does not reach
+/// have no events at all, rather than only the ones that can be told without it.
+fn month(ad: bool, year: i32, month: i32) -> Option<[i32; MONTH]> {
+    let (first, len) = span(ad, year, month)?;
     let mut out = [0; MONTH];
     out[0] = first as i32;
     out[1] = len;
@@ -230,10 +247,11 @@ fn month(year: i32, month: i32) -> Option<[i32; MONTH]> {
         let day = first + d as i64;
         let tithi = age(horizon(day, true)) as i32 % 30;
         out[3 + d as usize] = tithi;
+        let Some((by, bm, bd, _)) = bs_of(day) else { continue };
         for (id, e) in EVENTS.iter().enumerate() {
             let hit = match *e {
-                Bs(m, dd) => m == month && dd == d + 1,
-                Ad(m, dd) => [year - 57, year - 56].into_iter().any(|y| days_from_civil(y, m, dd) == day),
+                Bs(m, dd) => m == bm as i32 && dd == bd,
+                Ad(m, dd) => [by - 57, by - 56].into_iter().any(|y| days_from_civil(y, m, dd) == day),
                 Moon(m, k, at, after) => {
                     // The tithi of the hour is within one of that of the sunrise: most days are out at once.
                     let near = (tithi + 1 - after as i32 - k + 60) % 30;
@@ -256,10 +274,10 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativePatro(env: Env, _c: Ob
     set_region(env, out, SET_INT_ARRAY_REGION, &patro(epoch_day));
 }
 
-/// `boolean nativePatroMonth(int year, int month, int[] out)`, see [`month`]. False outside the table.
+/// `boolean nativePatroMonth(boolean ad, int year, int month, int[] out)`, see [`month`]. False outside the table.
 #[no_mangle]
-pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativePatroMonth(env: Env, _c: Obj, y: i32, m: i32, out: Obj) -> u8 {
-    match month(y, m) {
+pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativePatroMonth(env: Env, _c: Obj, ad: u8, y: i32, m: i32, out: Obj) -> u8 {
+    match month(ad != 0, y, m) {
         Some(o) => {
             set_region(env, out, SET_INT_ARRAY_REGION, &o);
             1
@@ -319,7 +337,7 @@ mod tests {
     fn year(y: i32) -> std::vec::Vec<(i32, i32, i32)> {
         let mut v = std::vec::Vec::new();
         for m in 0..12 {
-            let o = month(y, m).unwrap();
+            let o = month(false, y, m).unwrap();
             for k in 0..o[2] as usize {
                 v.push((m + 1, o[HEAD + k] >> 8, o[HEAD + k] & 255));
             }
@@ -364,6 +382,38 @@ mod tests {
                 }
             }
         }
-        assert!(month(2100, 0).is_none() && month(2079, 11).is_none());
+        assert!(month(false, 2100, 0).is_none() && month(false, 2079, 11).is_none());
+    }
+
+    /// Every (day since 1970, event) in a range of years of one calendar.
+    fn days(ad: bool, years: core::ops::Range<i32>) -> std::vec::Vec<(i32, i32)> {
+        let mut v = std::vec::Vec::new();
+        for i in years.start * 12..years.end * 12 {
+            let o = month(ad, i / 12, i % 12).unwrap();
+            v.extend((0..o[2] as usize).map(|k| (o[0] + (o[HEAD + k] >> 8) - 1, o[HEAD + k] & 255)));
+        }
+        v
+    }
+
+    #[test]
+    fn both_calendars_keep_the_same_festivals() {
+        // The Nepali table runs from April 2023 to April 2043: neither calendar may have one the other lacks.
+        assert_eq!(days(true, 2023..2044), days(false, 2080..2100));
+    }
+
+    #[test]
+    fn gregorian_months_follow_each_other() {
+        let mut next = days_from_civil(2000, 1, 1) as i32;
+        for i in 2000 * 12..2100 * 12 {
+            let o = month(true, i / 12, i % 12).unwrap();
+            assert_eq!(o[0], next, "{}/{}", i / 12, i % 12 + 1);
+            next += o[1];
+        }
+        assert_eq!(next as i64, days_from_civil(2100, 1, 1));
+        assert_eq!(month(true, 2028, 1).unwrap()[1], 29);
+        assert!(month(true, 1999, 11).is_none() && month(true, 2100, 0).is_none() && month(true, 2026, 12).is_none());
+        // Christmas 2026, and nothing where the Nepali date is not known
+        assert!(days(true, 2026..2027).contains(&(DAY as i32 - 4, 35)));
+        assert!(days(true, 2010..2011).is_empty());
     }
 }

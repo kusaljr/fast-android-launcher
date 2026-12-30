@@ -11,8 +11,50 @@ import java.time.LocalDate;
  * core (sky.rs) works out from the Sun and the Moon. Nothing here comes from the network.
  */
 final class Patro {
-    /** First and last year of the month table (lock.rs). */
-    static final int FIRST = 2080, LAST = 2099;
+    static final String[] AD_MONTHS = {"January", "February", "March", "April", "May", "June", "July", "August",
+            "September", "October", "November", "December"};
+
+    /** First and last year: of the Nepali month table (lock.rs), or of the Gregorian months (sky.rs). */
+    static int first(boolean ad) {
+        return ad ? 2000 : 2080;
+    }
+
+    static int last(boolean ad) {
+        return 2099;
+    }
+
+    /** The years of which the festivals are known: those the Nepali table touches. */
+    static int firstFest(boolean ad) {
+        return ad ? 2023 : 2080;
+    }
+
+    static int lastFest(boolean ad) {
+        return ad ? 2043 : 2099;
+    }
+
+    static String num(boolean ad, int v) {
+        return ad ? String.valueOf(v) : Bs.num(v);
+    }
+
+    static String monthName(boolean ad, int m) {
+        return ad ? AD_MONTHS[m] : Bs.MONTHS[m];
+    }
+
+    /** {year, month 0..11, day} of a day in a calendar, or of the nearest one it has. */
+    static int[] on(boolean ad, long epoch) {
+        if (ad) {
+            LocalDate t = LocalDate.ofEpochDay(epoch);
+            int y = t.getYear();
+            return y < first(true) ? new int[] {first(true), 0, 1} : y > last(true) ? new int[] {last(true), 11, 31}
+                    : new int[] {y, t.getMonthValue() - 1, t.getDayOfMonth()};
+        }
+        Bs b = Bs.of(epoch);
+        if (b != null) return new int[] {b.year, b.month, b.day};
+        Month m = month(false, first(false), 0);
+        if (epoch < m.first) return new int[] {m.year, 0, 1};
+        m = month(false, last(false), 11);
+        return new int[] {m.year, 11, m.days};
+    }
 
     private static final String[] TITHI = {"प्रतिपदा", "द्वितीया", "तृतीया", "चतुर्थी", "पञ्चमी", "षष्ठी", "सप्तमी",
             "अष्टमी", "नवमी", "दशमी", "एकादशी", "द्वादशी", "त्रयोदशी", "चतुर्दशी"};
@@ -66,8 +108,12 @@ final class Patro {
 
     /** "६:५३", twelve hours: next to a sun it needs no more. */
     static String time(int min) {
+        return time(false, min);
+    }
+
+    static String time(boolean ad, int min) {
         int h = min / 60 % 12, m = min % 60;
-        return Bs.num(h == 0 ? 12 : h) + ":" + (m < 10 ? Bs.num(0) : "") + Bs.num(m);
+        return num(ad, h == 0 ? 12 : h) + ":" + (m < 10 ? num(ad, 0) : "") + num(ad, m);
     }
 
     // ───────────────────────── a day ─────────────────────────
@@ -97,6 +143,7 @@ final class Patro {
     // ───────────────────────── a month ─────────────────────────
 
     static final class Month {
+        boolean ad;
         int year, month, days, lead, nEvents;
         long first;
         /** For each day from 1: its tithi, whether it is a public holiday, whether anything is on. */
@@ -113,22 +160,27 @@ final class Patro {
 
     private static final SparseArray<Month> months = new SparseArray<>();
 
-    static boolean known(int year, int month) {
+    private static int key(boolean ad, int year, int month) {
+        return (year * 12 + month) * 2 + (ad ? 1 : 0);
+    }
+
+    static boolean known(boolean ad, int year, int month) {
         synchronized (months) {
-            return months.get(year * 12 + month) != null;
+            return months.get(key(ad, year, month)) != null;
         }
     }
 
-    /** Null outside the table. Any thread. */
-    static Month month(int year, int month) {
-        int key = year * 12 + month;
+    /** Null outside the years there are. Any thread. */
+    static Month month(boolean ad, int year, int month) {
+        int key = key(ad, year, month);
         synchronized (months) {
             Month m = months.get(key);
             if (m != null) return m;
         }
         int[] o = new int[Core.PATRO_MONTH];
-        if (!Core.nativePatroMonth(year, month, o)) return null;
+        if (!Core.nativePatroMonth(ad, year, month, o)) return null;
         Month m = new Month();
+        m.ad = ad;
         m.year = year;
         m.month = month;
         m.first = o[0];

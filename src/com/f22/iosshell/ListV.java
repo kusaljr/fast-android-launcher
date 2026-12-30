@@ -51,6 +51,11 @@ abstract class Cells {
         return false;
     }
 
+    /** Whether the row moves by itself, so that no picture of it can be kept (see ListV.still). */
+    boolean live(int i) {
+        return false;
+    }
+
     /** Trailing swipe actions, left to right. A full swipe fires the last one. */
     String[] actions(int i) {
         return null;
@@ -58,6 +63,11 @@ abstract class Cells {
 
     int actionColor(int i, int k) {
         return T.red;
+    }
+
+    /** A glyph for a swipe action: such actions are round buttons beside the row, rather than blocks of colour. */
+    int actionGlyph(int i, int k) {
+        return G.NONE;
     }
 
     void action(int i, int k) {
@@ -82,6 +92,12 @@ final class ListV extends View implements Choreographer.FrameCallback {
     private boolean animating;
     private long last;
     int padTop, padBottom;
+    /** Colours other than the theme's, for a list on glass; 0: the theme's. */
+    int cardFill, sepFill, pressFill;
+    /** Corner radius of a group, in dp. */
+    float round = 20;
+    /** Rows light up in a rounded pane when pressed, rather than from edge to edge. */
+    boolean soft;
     Runnable onScroll;
 
     /** A-Z rail: letters and the row each one jumps to. */
@@ -159,6 +175,43 @@ final class ListV extends View implements Choreographer.FrameCallback {
         invalidate();
     }
 
+    /** What the rows show has changed, but not how many there are or how tall. */
+    void redraw() {
+        forget();
+        invalidate();
+    }
+
+    /** Draws the rows between two heights once more, for the glass that stands over them. */
+    void behind(Canvas c, float from, float to) {
+        for (int i = Math.max(0, rowAt(Math.max(0, from))); i < n; i++) {
+            float y = top(i), rh = off[i + 1] - off[i];
+            if (y > to) break;
+            if (y + rh < from) continue;
+            boolean card = rows.card(i);
+            float l = card ? 16 * U.d : 0, rw = getWidth() - 2 * l;
+            c.save();
+            c.translate(l, y);
+            if (still && !rows.live(i) && rw >= 1 && rh >= 1) {
+                kept(c, i, rw, rh, card, card && (i == 0 || !rows.card(i - 1)), card && (i == n - 1 || !rows.card(i + 1)));
+            } else {
+                if (card) {
+                    Ui.fill.setColor(card());
+                    c.drawRect(0, 0, rw, rh, Ui.fill);
+                }
+                rows.draw(c, i, rw, rh);
+            }
+            c.restore();
+        }
+    }
+
+    private int card() {
+        return cardFill != 0 ? cardFill : T.card;
+    }
+
+    private int line() {
+        return sepFill != 0 ? sepFill : T.sep;
+    }
+
     float scroll() {
         return st[0];
     }
@@ -189,6 +242,11 @@ final class ListV extends View implements Choreographer.FrameCallback {
 
     private float top(int i) {
         return off[i] + padTop - st[0];
+    }
+
+    /** Where row i is drawn, in this view. */
+    float rowTop(int i) {
+        return top(i);
     }
 
     private int rowAt(float y) {
@@ -267,20 +325,36 @@ final class ListV extends View implements Choreographer.FrameCallback {
             float sx = i == swRow ? sw[0] : 0;
             c.save();
             c.translate(l, y);
-            if (still && i != pressed && c.isHardwareAccelerated() && rw >= 1 && rh >= 1) {
+            if (still && i != pressed && i != swRow && !rows.live(i) && c.isHardwareAccelerated() && rw >= 1 && rh >= 1) {
                 kept(c, i, rw, rh, card, head, tail);
                 c.restore();
                 continue;
             }
             if (card) {
-                Ui.fill.setColor(i == pressed ? T.press : T.card);
-                c.drawPath(Ui.group(0, 0, rw, rh, 20 * d, head, tail), Ui.fill);
+                Ui.fill.setColor(i == pressed ? pressFill != 0 ? pressFill : T.press : card());
+                c.drawPath(Ui.group(0, 0, rw, rh, round * d, head, tail), Ui.fill);
+            } else if (i == pressed && soft) {
+                Ui.fill.setColor(T.fill);
+                c.drawRoundRect(6 * d, d, rw - 6 * d, rh - d, 22 * d, 22 * d, Ui.fill);
             } else if (i == pressed) {
                 Ui.fill.setColor(T.dark ? 0xFF1C1C1E : 0xFFE5E5EA);
                 c.drawRect(0, 0, rw, rh, Ui.fill);
             }
-            if (sx != 0) {
-                if (card) c.clipPath(Ui.group(0, 0, rw, rh, 20 * d, head, tail));
+            if (sx != 0 && swActs != null && rows.actionGlyph(i, 0) != G.NONE) {
+                // The row comes loose from its group, and the buttons stand on the page beside it.
+                if (card) {
+                    Ui.fill.setColor(T.group);
+                    c.drawRect(0, 0, rw, rh, Ui.fill);
+                }
+                buttons(c, i, rw, rh, -sx);
+                c.translate(sx, 0);
+                if (card) {
+                    float rad = Math.min(round * d, rh / 2) * U.clamp(-sx / (14 * d), 0, 1);
+                    Ui.fill.setColor(card());
+                    c.drawRoundRect(0, 0, rw, rh, rad, rad, Ui.fill);
+                }
+            } else if (sx != 0) {
+                if (card) c.clipPath(Ui.group(0, 0, rw, rh, round * d, head, tail));
                 else c.clipRect(0, 0, rw, rh);
                 actions(c, i, rw, rh, -sx);
                 c.translate(sx, 0);
@@ -292,7 +366,7 @@ final class ListV extends View implements Choreographer.FrameCallback {
             rows.draw(c, i, rw, rh);
             float si = rows.sep(i);
             if (si >= 0 && !tail && i < n - 1) {
-                Ui.fill.setColor(T.sep);
+                Ui.fill.setColor(line());
                 c.drawRect(si, rh - hair, rw, rh, Ui.fill);
             }
             c.restore();
@@ -327,6 +401,8 @@ final class ListV extends View implements Choreographer.FrameCallback {
      * scrolling moves pictures instead of laying out every line of text again in every frame.
      */
     boolean still;
+    /** Kept as drawing commands instead: for rows of little text, which a texture would only make heavier. */
+    boolean light;
     private static final int KEEP = 24;
     private RenderNode[] kept;
     private int[] keptRow;
@@ -340,20 +416,20 @@ final class ListV extends View implements Choreographer.FrameCallback {
         int k = i % KEEP;
         if (kept[k] == null) {
             kept[k] = new RenderNode("row");
-            kept[k].setUseCompositingLayer(true, null);
+            kept[k].setUseCompositingLayer(!light, null);
         }
         RenderNode r = kept[k];
         if (keptRow[k] != i || !r.hasDisplayList() || r.getWidth() != (int) w || r.getHeight() != (int) h) {
             r.setPosition(0, 0, (int) w, (int) h);
             Canvas rc = r.beginRecording();
             if (card) {
-                Ui.fill.setColor(T.card);
-                rc.drawPath(Ui.group(0, 0, w, h, 20 * U.d, head, tail), Ui.fill);
+                Ui.fill.setColor(card());
+                rc.drawPath(Ui.group(0, 0, w, h, round * U.d, head, tail), Ui.fill);
             }
             rows.draw(rc, i, w, h);
             float si = rows.sep(i);
             if (si >= 0 && !tail && i < n - 1) {
-                Ui.fill.setColor(T.sep);
+                Ui.fill.setColor(line());
                 rc.drawRect(si, h - Math.max(1, U.d / 2), w, h, Ui.fill);
             }
             r.endRecording();
@@ -404,6 +480,20 @@ final class ListV extends View implements Choreographer.FrameCallback {
             c.clipRect(l, 0, r, rh);
             c.drawText(swActs[j], full ? l + Math.max(each, actW(rw)) / 2 : (l + r) / 2, rh / 2 + 5.4f * U.d, Ui.tp);
             c.restore();
+        }
+    }
+
+    private void buttons(Canvas c, int row, float rw, float rh, float reveal) {
+        float d = U.d, each = reveal / swActs.length, hh = Math.min(rh / 2 - 5 * d, 25 * d);
+        boolean full = reveal > rw * FULL;
+        for (int j = full ? swActs.length - 1 : 0; j < swActs.length; j++) {
+            float l = rw - reveal + (full ? 0 : j * each) + 8 * d, r = rw - reveal + (j + 1) * each, hw = (r - l) / 2, grown = U.clamp(hw / hh, 0, 1);
+            if (hw < 2 * d) continue;
+            float cx = (l + r) / 2, h = hh * (0.4f + 0.6f * grown), rad = Math.min(hw, h);
+            Ui.fill.setColor(U.alpha(rows.actionColor(row, j), Math.min(1, 1.6f * grown)));
+            c.drawRoundRect(l, rh / 2 - h, r, rh / 2 + h, rad, rad, Ui.fill);
+            float ink = U.clamp(grown * 2 - 0.8f, 0, 1);
+            if (ink > 0) G.draw(c, rows.actionGlyph(row, j), full ? l + 26 * d : cx, rh / 2, 22 * d * (0.6f + 0.4f * grown), U.alpha(0xFFFFFFFF, ink));
         }
     }
 

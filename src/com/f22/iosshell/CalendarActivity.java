@@ -21,12 +21,14 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Calendar: the Nepali patro. A month that is swiped, what the sky does on the chosen day, and the
- * festivals of the year. Every date is computed in Rust (sky.rs), so it works offline and in any year
+ * Calendar: the Nepali patro, by Nepali (BS) or Gregorian (AD) months. A month that is swiped, what
+ * the sky does on the chosen day, and the festivals of the year. Every date is computed in Rust (sky.rs), so it works offline and in any year
  * the month table covers.
  */
 public final class CalendarActivity extends AppAct {
-    static final DateTimeFormatter LONG = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH),
+    static final DateTimeFormatter FULL = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH),
+            BRIEF = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH),
+            LONG = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH),
             SHORT = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH);
 
     private final View[] pages = new View[2];
@@ -34,10 +36,13 @@ public final class CalendarActivity extends AppAct {
     MonthPage month;
     private FestivalPage festivals;
     private long today;
+    /** Gregorian months, with the Nepali date as the small one, instead of the other way round. */
+    boolean ad;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        ad = getSharedPreferences("calendar", 0).getBoolean("ad", false);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(T.group)); // behind the system bars too
         today = LocalDate.now().toEpochDay();
         FrameLayout host = new FrameLayout(this);
@@ -55,6 +60,24 @@ public final class CalendarActivity extends AppAct {
         for (int k = 0; k < pages.length; k++) pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
         tabs.select(i);
         if (i == 1) festivals.show();
+    }
+
+    /** Changes the calendar; the chosen day stays the same one. */
+    void era(boolean gregorian) {
+        if (gregorian == ad) return;
+        long epoch = month.epoch();
+        ad = gregorian;
+        getSharedPreferences("calendar", 0).edit().putBoolean("ad", ad).apply();
+        int[] to = Patro.on(ad, epoch);
+        month.grid.show(to[0], to[1], to[2], false);
+        month.appear();
+        festivals.era();
+    }
+
+    /** "14 Push 2083" in Nepali, or nothing where the table does not reach. */
+    static String nepali(long epoch, boolean year) {
+        Bs b = Bs.of(epoch);
+        return b == null ? "" : Bs.num(b.day) + " " + Bs.MONTHS[b.month] + (year ? " " + Bs.num(b.year) : "");
     }
 
     /** Opens a day of the month page, from wherever one is. */
@@ -134,6 +157,7 @@ final class MonthPage extends LinearLayout {
         bar.left(G.CHEV_L, "", () -> a.push(new YearPage(a, m.year), false));
         grid = new MonthGrid(a, this::picked);
         bar.add(G.NONE, "Today", () -> grid.show(-1, 0, 0, true));
+        bar.segments(new String[] {"BS", "AD"}, a.ad ? 1 : 0, k -> a.era(k == 1));
         list = new ListV(a, new Cells() {
             @Override
             int count() {
@@ -174,10 +198,24 @@ final class MonthPage extends LinearLayout {
         grid.today();
     }
 
+    /** The chosen day, since 1970. */
+    long epoch() {
+        return m.first + day - 1;
+    }
+
+    /** The other calendar comes up out of the background. */
+    void appear() {
+        for (View v : new View[] {grid, list}) {
+            v.animate().cancel();
+            v.setAlpha(0);
+            v.animate().alpha(1).setDuration(220).withLayer();
+        }
+    }
+
     private void picked(Patro.Month month, int d) {
         m = month;
         day = d;
-        bar.left.text = Bs.num(m.year);
+        bar.left.text = Patro.num(m.ad, m.year);
         bar.invalidate();
         on.clear();
         for (int e : m.events) if (e >> 8 == d) on.add(e & 255);
@@ -194,9 +232,16 @@ final class MonthPage extends LinearLayout {
         c.drawText(away, w - 16 * d, 29 * d, Ui.tp);
         float max = w - 26 * d - Ui.tp.measureText(away) - x;
         Ui.font(18, U.semi, T.label);
-        Ui.text(c, Bs.DAYS[(m.lead + day - 1) % 7] + ", " + Bs.num(day) + " " + Bs.MONTHS[m.month], x, 30 * d, max);
+        String name;
+        if (m.ad) {
+            name = CalendarActivity.FULL.format(m.date(day));
+            if (Ui.tp.measureText(name) > max) name = CalendarActivity.BRIEF.format(m.date(day));
+        } else {
+            name = Bs.DAYS[(m.lead + day - 1) % 7] + ", " + Bs.num(day) + " " + Bs.MONTHS[m.month];
+        }
+        Ui.text(c, name, x, 30 * d, max);
         Ui.font(14.5f, U.regular, T.label2);
-        c.drawText(CalendarActivity.LONG.format(m.date(day)), x, 51 * d, Ui.tp);
+        c.drawText(m.ad ? CalendarActivity.nepali(s.epoch, true) : CalendarActivity.LONG.format(m.date(day)), x, 51 * d, Ui.tp);
         Ui.font(15.5f, U.medium, T.label);
         String t = Patro.tithi(s.tithi);
         c.drawText(t, x, 74 * d, Ui.tp);
@@ -212,11 +257,11 @@ final class MonthPage extends LinearLayout {
             float x = (k == 0 ? 16 * d : w / 2 + 6 * d);
             CalendarActivity.sun(c, x + 9 * d, cy, 9 * d, k == 0);
             Ui.font(15, U.regular, T.label2);
-            String n = k == 0 ? "सूर्योदय" : "सूर्यास्त";
+            String n = m.ad ? k == 0 ? "Sunrise" : "Sunset" : k == 0 ? "सूर्योदय" : "सूर्यास्त";
             c.drawText(n, x + 26 * d, cy + 5 * d, Ui.tp);
             float nw = Ui.tp.measureText(n);
             Ui.font(15.5f, U.medium, T.label);
-            c.drawText(Patro.time(k == 0 ? s.rise : s.set), x + 34 * d + nw, cy + 5 * d, Ui.tp);
+            c.drawText(Patro.time(m.ad, k == 0 ? s.rise : s.set), x + 34 * d + nw, cy + 5 * d, Ui.tp);
         }
     }
 }
@@ -233,6 +278,7 @@ final class MonthGrid extends View {
     }
 
     private static final int TITLE = 48, HEAD = 24, ROWS = 324;
+    private final CalendarActivity a;
     private final Pick pick;
     private final RenderNode[] nodes = {new RenderNode("month"), new RenderNode("month"), new RenderNode("month")};
     private final int[] held = {-1, -1, -1};
@@ -266,7 +312,7 @@ final class MonthGrid extends View {
         if (getWidth() == 0 || drag || slide.running) return;
         for (int i = cur + 1; i >= cur - 1; i -= 2) {
             if (i < 0 || i > last() || held(i)) continue;
-            if (!Patro.known(Patro.FIRST + i / 12, i % 12)) {
+            if (!Patro.known(a.ad, Patro.first(a.ad) + i / 12, i % 12)) {
                 final int k = i;
                 new Thread(() -> {
                     at(k);
@@ -300,18 +346,19 @@ final class MonthGrid extends View {
 
     MonthGrid(CalendarActivity a, Pick pick) {
         super(a);
+        this.a = a;
         this.pick = pick;
         slop = ViewConfiguration.get(a).getScaledTouchSlop();
         slide.k = 260;
         slide.eps = 0.4f;
     }
 
-    private static int last() {
-        return (Patro.LAST - Patro.FIRST + 1) * 12 - 1;
+    private int last() {
+        return (Patro.last(a.ad) - Patro.first(a.ad) + 1) * 12 - 1;
     }
 
-    private static Patro.Month at(int i) {
-        return Patro.month(Patro.FIRST + i / 12, i % 12);
+    private Patro.Month at(int i) {
+        return Patro.month(a.ad, Patro.first(a.ad) + i / 12, i % 12);
     }
 
     void today() {
@@ -321,12 +368,12 @@ final class MonthGrid extends View {
     /** Year -1 is today. */
     void show(int year, int month, int d, boolean animate) {
         if (year < 0) {
-            Bs b = Bs.of(LocalDate.now().toEpochDay());
-            year = b == null ? Patro.FIRST : b.year;
-            month = b == null ? 0 : b.month;
-            d = b == null ? 1 : b.day;
+            int[] now = Patro.on(a.ad, LocalDate.now().toEpochDay());
+            year = now[0];
+            month = now[1];
+            d = now[2];
         }
-        int to = (int) U.clamp((year - Patro.FIRST) * 12 + month, 0, last()), was = cur;
+        int to = (int) U.clamp((year - Patro.first(a.ad)) * 12 + month, 0, last()), was = cur;
         slide.stop();
         cur = to;
         day = d;
@@ -373,7 +420,7 @@ final class MonthGrid extends View {
         if (cur < last() && (off < -0.5f || held(cur + 1))) month(c, cur + 1, off + w);
         for (int i = 0; i < 7; i++) {
             Ui.font(12.5f, U.semi, i == 6 ? U.alpha(T.red, 0.85f) : T.label2, Paint.Align.CENTER);
-            c.drawText(Bs.HEAD[i], 8 * d + cw * (i + 0.5f), (TITLE + 15) * d, Ui.tp);
+            c.drawText((a.ad ? Builtin.EN_HEAD : Bs.HEAD)[i], 8 * d + cw * (i + 0.5f), (TITLE + 15) * d, Ui.tp);
         }
         Ui.fill.setColor(T.sep);
         c.drawRect(0, (TITLE + HEAD) * d - 1, w, (TITLE + HEAD) * d, Ui.fill);
@@ -410,19 +457,27 @@ final class MonthGrid extends View {
         Ui.fill.setColor(today ? T.red : T.label);
         c.drawCircle(cx, by - 6.5f * d, (rows > 5 ? 14 : 15) * d, Ui.fill);
         Ui.font(19, U.semi, today ? 0xFFFFFFFF : T.dark ? 0xFF000000 : 0xFFFFFFFF, Paint.Align.CENTER);
-        c.drawText(Bs.num(n), cx, by, Ui.tp);
+        c.drawText(Patro.num(m.ad, n), cx, by, Ui.tp);
+    }
+
+    /** The months of the other calendar that this one lies across. */
+    private static String across(Patro.Month m) {
+        if (m.ad) {
+            Bs from = Bs.of(m.first), to = Bs.of(m.first + m.days - 1);
+            return from == null || to == null ? "" : Bs.MONTHS[from.month] + " \u2013 " + Bs.MONTHS[to.month] + " " + Bs.num(to.year);
+        }
+        LocalDate from = m.date(1), to = m.date(m.days);
+        return CalendarActivity.SHORT.format(from) + " \u2013 " + CalendarActivity.SHORT.format(to) + " " + to.getYear();
     }
 
     private void paint(Canvas c, int i) {
         float w = getWidth(), d = U.d, cw = (w - 16 * d) / 7;
         Patro.Month m = at(i);
         if (m == null) return;
-        LocalDate from = m.date(1), to = m.date(m.days);
         Ui.font(32, U.bold, T.label);
-        c.drawText(Bs.MONTHS[m.month], 16 * d, 33 * d, Ui.tp);
+        c.drawText(Patro.monthName(m.ad, m.month), 16 * d, 33 * d, Ui.tp);
         Ui.font(15, U.regular, T.label2, Paint.Align.RIGHT);
-        c.drawText(CalendarActivity.SHORT.format(from) + " \u2013 " + CalendarActivity.SHORT.format(to) + " " + to.getYear(),
-                w - 16 * d, 32 * d, Ui.tp);
+        c.drawText(across(m), w - 16 * d, 32 * d, Ui.tp);
 
         long now = LocalDate.now().toEpochDay();
         int rows = (m.lead + m.days + 6) / 7;
@@ -437,7 +492,7 @@ final class MonthGrid extends View {
             float by = y + base(rows, ch); // the three lines sit in the middle of the cell
             boolean today = m.first + n - 1 == now;
             Ui.font(19, today ? U.semi : U.regular, today || m.off[n] ? T.red : T.label, Paint.Align.CENTER);
-            c.drawText(Bs.num(n), cx, by, Ui.tp);
+            c.drawText(Patro.num(m.ad, n), cx, by, Ui.tp);
             if (m.busy[n]) {
                 Ui.fill.setColor(m.off[n] ? T.red : T.blue);
                 c.drawCircle(cx + 17 * d, by - 14 * d, 2 * d, Ui.fill);
@@ -446,7 +501,8 @@ final class MonthGrid extends View {
             Ui.tp.setColor(m.tithi[n] == 14 || m.tithi[n] == 29 ? T.label : T.label2);
             c.drawText(Patro.tithiShort(m.tithi[n]), cx, by + (rows > 5 ? 17 : 19.5f) * d, Ui.tp);
             Ui.font(10, U.regular, T.label2, Paint.Align.CENTER);
-            c.drawText(String.valueOf(m.date(n).getDayOfMonth()), cx, by + (rows > 5 ? 27.5f : 31.5f) * d, Ui.tp);
+            Bs bs = m.ad ? Bs.of(m.first + n - 1) : null;
+            c.drawText(!m.ad ? String.valueOf(m.date(n).getDayOfMonth()) : bs == null ? "" : Bs.num(bs.day), cx, by + (rows > 5 ? 27.5f : 31.5f) * d, Ui.tp);
         }
     }
 
@@ -530,14 +586,16 @@ final class MonthGrid extends View {
 
 /** Twelve small months; a tap opens one. */
 final class YearPage extends LinearLayout {
+    private final boolean ad;
     private int year;
 
     YearPage(CalendarActivity a, int y) {
         super(a);
         year = y;
+        ad = a.ad;
         setOrientation(VERTICAL);
         setBackgroundColor(T.group);
-        final Bar bar = new Bar(a, T.red).left(G.CHEV_L, "Back", a::pop).title(Bs.num(year));
+        final Bar bar = new Bar(a, T.red).left(G.CHEV_L, "Back", a::pop).title(Patro.num(ad, year));
         final View v = new View(a) {
             private float downX, downY;
 
@@ -557,8 +615,8 @@ final class YearPage extends LinearLayout {
                     if (Math.abs(dx) < U.dp(12) && Math.abs(e.getY() - downY) < U.dp(12)) {
                         int i = (int) U.clamp(downX * 3 / getWidth(), 0, 2) + 3 * (int) U.clamp(downY * 4 / getHeight(), 0, 3);
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                        Bs b = Bs.of(LocalDate.now().toEpochDay());
-                        a.go(year, i, b != null && b.year == year && b.month == i ? b.day : 1);
+                        int[] now = Patro.on(ad, LocalDate.now().toEpochDay());
+                        a.go(year, i, now[0] == year && now[1] == i ? now[2] : 1);
                         a.pop();
                     } else if (Math.abs(dx) > U.dp(50)) {
                         turn(bar, this, dx < 0 ? 1 : -1);
@@ -574,22 +632,22 @@ final class YearPage extends LinearLayout {
     }
 
     private void turn(Bar bar, View v, int by) {
-        int to = (int) U.clamp(year + by, Patro.FIRST, Patro.LAST);
+        int to = (int) U.clamp(year + by, Patro.first(ad), Patro.last(ad));
         if (to == year) return;
         year = to;
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        bar.title(Bs.num(year));
+        bar.title(Patro.num(ad, year));
         v.invalidate();
     }
 
     private void small(Canvas c, int i, float l, float t, float w, float h) {
         float d = U.d, in = 6 * d, cw = (w - 2 * in) / 7, ch = Math.min(18 * d, (h - 34 * d) / 6);
-        Patro.Month m = Patro.month(year, i);
+        Patro.Month m = Patro.month(ad, year, i);
         if (m == null) return;
         long now = LocalDate.now().toEpochDay();
         boolean here = now >= m.first && now < m.first + m.days;
         Ui.font(18, U.semi, here ? T.red : T.label);
-        c.drawText(Bs.MONTHS[i], l + in + 2 * d, t + 20 * d, Ui.tp);
+        c.drawText(Patro.monthName(ad, i), l + in + 2 * d, t + 20 * d, Ui.tp);
         for (int n = 1; n <= m.days; n++) {
             int cell = m.lead + n - 1;
             float x = l + in + cw * (cell % 7 + 0.5f), y = t + 38 * d + ch * (cell / 7);
@@ -599,7 +657,7 @@ final class YearPage extends LinearLayout {
                 c.drawCircle(x, y - 3.4f * d, 7.6f * d, Ui.fill);
             }
             Ui.font(9.5f, U.medium, today ? 0xFFFFFFFF : m.off[n] ? T.red : T.label, Paint.Align.CENTER);
-            c.drawText(Bs.num(n), x, y, Ui.tp);
+            c.drawText(Patro.num(ad, n), x, y, Ui.tp);
         }
     }
 }
@@ -619,8 +677,7 @@ final class FestivalPage extends LinearLayout {
         super(act);
         a = act;
         setOrientation(VERTICAL);
-        Bs b = Bs.of(LocalDate.now().toEpochDay());
-        year = b == null ? Patro.FIRST : b.year;
+        year = Patro.on(a.ad, LocalDate.now().toEpochDay())[0];
         bar = new Bar(a, T.red).left(G.CHEV_L, null, () -> turn(-1));
         bar.add(G.CHEV_R, null, () -> turn(1));
         list = new ListV(a, new Cells() {
@@ -659,22 +716,22 @@ final class FestivalPage extends LinearLayout {
                 float d = U.d;
                 if (i == 0) {
                     Ui.font(32, U.bold, T.label);
-                    c.drawText("चाडपर्व", 16 * d, 36 * d, Ui.tp);
+                    c.drawText(a.ad ? "Festivals" : "चाडपर्व", 16 * d, 36 * d, Ui.tp);
                     return;
                 }
                 int r = rows[i - 1];
                 if (r < 0) {
                     Ui.font(16, U.semi, T.label2);
-                    c.drawText(Bs.MONTHS[-1 - r], 20 * d, h - 10 * d, Ui.tp);
+                    c.drawText(Patro.monthName(a.ad, -1 - r), 20 * d, h - 10 * d, Ui.tp);
                     return;
                 }
-                Patro.Month m = Patro.month(year, r >> 16);
+                Patro.Month m = Patro.month(a.ad, year, r >> 16);
                 int n = r >> 8 & 255;
                 boolean today = m.first + n - 1 == LocalDate.now().toEpochDay();
                 Ui.font(22, U.medium, today || m.off[n] ? T.red : T.label, Paint.Align.CENTER);
-                c.drawText(Bs.num(n), 34 * d, 30 * d, Ui.tp);
+                c.drawText(Patro.num(m.ad, n), 34 * d, 30 * d, Ui.tp);
                 Ui.font(11, U.regular, T.label2, Paint.Align.CENTER);
-                c.drawText(CalendarActivity.SHORT.format(m.date(n)), 34 * d, 47 * d, Ui.tp);
+                c.drawText(m.ad ? CalendarActivity.nepali(m.first + n - 1, false) : CalendarActivity.SHORT.format(m.date(n)), 34 * d, 47 * d, Ui.tp);
                 CalendarActivity.event(c, r & 255, 66 * d, w, h, CalendarActivity.away(m.first + n - 1));
             }
         });
@@ -682,7 +739,16 @@ final class FestivalPage extends LinearLayout {
         list.still = true;
         addView(bar, new LayoutParams(-1, -2));
         addView(list, new LayoutParams(-1, 0, 1));
-        bar.title(Bs.num(year));
+        bar.title(Patro.num(a.ad, year));
+    }
+
+    /** The other calendar was chosen: this year, in that one. */
+    void era() {
+        year = Patro.on(a.ad, LocalDate.now().toEpochDay())[0];
+        rows = new int[0];
+        list.reload();
+        bar.title(Patro.num(a.ad, year));
+        stale();
     }
 
     void stale() {
@@ -691,12 +757,12 @@ final class FestivalPage extends LinearLayout {
     }
 
     private void turn(int by) {
-        int to = (int) U.clamp(year + by, Patro.FIRST, Patro.LAST);
+        int to = (int) U.clamp(year + by, Patro.firstFest(a.ad), Patro.lastFest(a.ad));
         if (to == year) return;
         year = to;
         ready = false;
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        bar.title(Bs.num(year));
+        bar.title(Patro.num(a.ad, year));
         show();
     }
 
@@ -705,12 +771,13 @@ final class FestivalPage extends LinearLayout {
         if (ready) return;
         ready = true;
         final int y = year;
+        final boolean ad = a.ad;
         new Thread(() -> {
             final ArrayList<Integer> r = new ArrayList<>();
             int next = -1;
             long now = LocalDate.now().toEpochDay();
             for (int i = 0; i < 12; i++) {
-                Patro.Month m = Patro.month(y, i);
+                Patro.Month m = Patro.month(ad, y, i);
                 if (m == null || m.nEvents == 0) continue;
                 r.add(-1 - i);
                 for (int e : m.events) {
@@ -720,7 +787,7 @@ final class FestivalPage extends LinearLayout {
             }
             final int at = next;
             a.ui.post(() -> {
-                if (y != year) return;
+                if (y != year || ad != a.ad) return;
                 rows = new int[r.size()];
                 for (int i = 0; i < rows.length; i++) rows[i] = r.get(i);
                 list.reload();

@@ -10,12 +10,15 @@
 
 mod apps;
 mod calc;
+mod calcpad;
 mod calls;
 mod home;
 mod island;
 mod lock;
 mod land;
 mod net;
+mod notes;
+mod phone;
 mod reveal;
 mod shade;
 mod sky;

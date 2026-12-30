@@ -278,6 +278,12 @@ final class Anim implements Choreographer.FrameCallback {
     }
 }
 
+/** A page of an edge-to-edge app that keeps clear of the system bars by itself. */
+interface Edge {
+    /** Heights of the status bar, the gesture bar and, 0 while it is down, the keyboard. */
+    void edges(int top, int bottom, int ime);
+}
+
 /** A pushed page that wants to refresh when it comes back to the front. */
 interface Page {
     void onShow();
@@ -296,6 +302,8 @@ abstract class AppAct extends Activity {
     final ArrayList<View> stack = new ArrayList<>();
     Sheet sheet;
     boolean dark, keyboard;
+    /** Edge to edge (see {@link #bleed}): what the pages have to keep clear of themselves. Otherwise 0. */
+    int insetT, insetB, insetIme;
     private View moving, under;
     private boolean movingIn, movingModal;
 
@@ -310,6 +318,28 @@ abstract class AppAct extends Activity {
     /** Clock and Calculator are dark in both appearances, as on iOS. */
     boolean forceDark() {
         return false;
+    }
+
+    /** Whether pages reach under the system bars. Those that are not an {@link Edge} are padded. */
+    boolean bleed() {
+        return false;
+    }
+
+    /** Whether pages hold still while they slide: they are then one picture each, glass included. */
+    boolean flat() {
+        return false;
+    }
+
+    private void layers(int type) {
+        if (!flat() || moving == null) return;
+        moving.setLayerType(type, null);
+        under.setLayerType(type, null);
+    }
+
+    private void fit(View v) {
+        if (!bleed()) return;
+        if (v instanceof Edge) ((Edge) v).edges(insetT, insetB, insetIme);
+        else v.setPadding(0, insetT, 0, Math.max(insetB, insetIme));
     }
 
     void onKeyboard(boolean up) {
@@ -350,8 +380,15 @@ abstract class AppAct extends Activity {
         root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets s = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             int ime = in.getInsets(WindowInsets.Type.ime()).bottom;
-            v.setPadding(0, s.top, 0, Math.max(s.bottom, ime));
             boolean up = ime > s.bottom;
+            if (bleed()) {
+                insetT = s.top;
+                insetB = s.bottom;
+                insetIme = up ? ime : 0;
+                for (View p : stack) fit(p);
+            } else {
+                v.setPadding(0, s.top, 0, Math.max(s.bottom, ime));
+            }
             if (up != keyboard) {
                 keyboard = up;
                 onKeyboard(up);
@@ -408,11 +445,13 @@ abstract class AppAct extends Activity {
         v.setTag(modal);
         stack.add(v);
         root.addView(v, stack.size() - 1, new FrameLayout.LayoutParams(-1, -1));
+        fit(v);
         if (below == null) return;
         moving = v;
         under = below;
         movingIn = true;
         movingModal = modal;
+        layers(View.LAYER_TYPE_HARDWARE);
         nav.k = 420;
         nav.eps = 0.001f;
         nav.snap(0);
@@ -427,6 +466,7 @@ abstract class AppAct extends Activity {
         v.setTag(false);
         stack.add(v);
         root.addView(v, stack.size() - 1, new FrameLayout.LayoutParams(-1, -1));
+        fit(v);
         if (below != null) below.setVisibility(View.INVISIBLE);
     }
 
@@ -438,6 +478,7 @@ abstract class AppAct extends Activity {
         under = top();
         under.setVisibility(View.VISIBLE);
         movingIn = false;
+        layers(View.LAYER_TYPE_HARDWARE);
         movingModal = Boolean.TRUE.equals(moving.getTag());
         nav.snap(1);
         place(1);
@@ -457,6 +498,7 @@ abstract class AppAct extends Activity {
 
     private void settle() {
         if (moving == null) return;
+        layers(View.LAYER_TYPE_NONE);
         if (movingIn) under.setVisibility(View.INVISIBLE);
         else root.removeView(moving);
         under.setTranslationX(0);
@@ -1013,7 +1055,7 @@ final class Sheet extends FrameLayout {
             return;
         }
         float rh = rowH(), sh = sheetH(), l = 8 * d, r = w - 8 * d;
-        top = h - sh * p;
+        top = h - (sh + a.insetB) * p;
         float y = top;
         float gh = (title != null ? 44 * d : 0) + items.length * rh;
         Ui.fill.setColor(cardCol);

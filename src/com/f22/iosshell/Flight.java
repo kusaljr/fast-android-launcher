@@ -45,13 +45,17 @@ final class Flight implements Choreographer.FrameCallback {
     private static int style;
 
     private final HomeActivity a;
-    private final float[] geo = new float[8], out = new float[8];
+    private final float[] geo = new float[9], out = new float[8];
     private final RectF place = new RectF();
     private final Outline shape = new Outline();
-    private final RenderNode picture = new RenderNode("picture"), icon = new RenderNode("icon");
+    private final RenderNode picture = new RenderNode("picture"), icon = new RenderNode("icon"), words = new RenderNode("words");
     private final Runnable go = this::go;
     private Bitmap bmp;
     private App app;
+    /** The call screen's: it flies into the Island, which is iw x ih. */
+    private boolean island;
+    private final float[] nest = new float[Island.NEST];
+    private float iw, ih;
     private boolean on, moving;
     private float t;
     private long last, holdUntil;
@@ -103,8 +107,11 @@ final class Flight implements Choreographer.FrameCallback {
         cut = new WeakReference<>(app.getWindow());
         style = app.getWindow().getAttributes().windowAnimations;
         app.getWindow().setWindowAnimations(0);
+        if (app instanceof InCallActivity) ((InCallActivity) app).solid(true);
         h.ui.postDelayed(() -> {
-            if (n == shot) drop();
+            if (n != shot) return;
+            drop();
+            if (app instanceof InCallActivity && InCallActivity.visible) ((InCallActivity) app).solid(false);
         }, SWIPE_MS);
         ComponentName cn = app.getComponentName();
         h.bg.post(() -> {
@@ -147,8 +154,14 @@ final class Flight implements Choreographer.FrameCallback {
         bmp = photo;
         photo = null;
         mine = ++shot;
-        app = a.findIcon(of, null, place);
-        if (app == null) { // not on this page: it shrinks away into the middle
+        island = InCallActivity.class.getName().equals(of.getClassName()) && Island.borrow(nest);
+        app = island ? null : a.findIcon(of, null, place);
+        iw = ih = U.icon;
+        if (island) {
+            place.set(nest[0], nest[1], nest[2], nest[3]);
+            iw = place.width();
+            ih = place.height();
+        } else if (app == null) { // not on this page: it shrinks away into the middle
             place.set(a.W / 2f, a.H / 2f, a.W / 2f, a.H / 2f);
             place.inset(-U.icon / 2f, -U.icon / 2f);
         }
@@ -161,9 +174,10 @@ final class Flight implements Choreographer.FrameCallback {
         geo[2] = rc == null ? 0 : rc.getRadius();
         geo[3] = place.centerX();
         geo[4] = place.centerY();
-        geo[5] = U.icon;
-        geo[6] = U.icon * 0.23f;
-        geo[7] = app == null ? 0 : 1;
+        geo[5] = iw;
+        geo[6] = island ? nest[4] : U.icon * 0.23f;
+        geo[7] = app == null && !island ? 0 : 1;
+        geo[8] = ih / iw;
 
         picture.setPosition(0, 0, a.W, a.H);
         picture.beginRecording(a.W, a.H).drawBitmap(bmp, 0, 0, U.bmp);
@@ -174,6 +188,21 @@ final class Flight implements Choreographer.FrameCallback {
             a.drawApp(icon.beginRecording(s, s), app, U.pad, U.pad, U.icon, 1f, 0f, false, false, false);
             icon.endRecording();
             a.invalidateIcon(app);
+        } else if (island) {
+            int w = Math.round(iw), h = Math.round(ih);
+            icon.setPosition(0, 0, w, h);
+            Canvas c = icon.beginRecording(w, h);
+            Ui.fill.setColor(0xFF000000);
+            c.drawRoundRect(0, 0, w, h, nest[4], nest[4], Ui.fill);
+            icon.endRecording();
+            // What is written in it is never stretched, and comes when there is a pill to write in.
+            words.setPosition(0, 0, w, h);
+            words.setPivotX(w / 2f);
+            words.setPivotY(h / 2f);
+            c = words.beginRecording(w, h);
+            c.translate(-nest[0], -nest[1]);
+            Island.ghost(c, 1, true);
+            words.endRecording();
         }
         on = true;
         t = 0;
@@ -234,12 +263,21 @@ final class Flight implements Choreographer.FrameCallback {
         shape.setRoundRect(0, 0, a.W, Math.round(h / s), out[4] / s); // cut off below, not squashed
         shape.setAlpha(1);
         picture.setOutline(shape);
-        float sx = w / U.icon, sy = h / U.icon;
-        icon.setTranslationX(out[0] - U.pad * sx);
-        icon.setTranslationY(out[1] - U.pad * sy);
+        float sx = w / iw, sy = h / ih, pad = island ? 0 : U.pad;
+        icon.setTranslationX(out[0] - pad * sx);
+        icon.setTranslationY(out[1] - pad * sy);
         icon.setScaleX(sx);
         icon.setScaleY(sy);
         icon.setAlpha(out[6]);
+        if (island) {
+            float near = 1 - (w - iw) / (a.W - iw);
+            words.setTranslationX((out[0] + out[2] - iw) / 2);
+            words.setTranslationY((out[1] + out[3] - ih) / 2);
+            words.setScaleX(sx);
+            words.setScaleY(sx);
+            words.setAlpha(U.clamp((near - 0.82f) / 0.16f, 0, 1));
+            Island.bow((near - 0.7f) / 0.3f);
+        }
         a.behind(out[7]);
         a.root.invalidate();
         return more;
@@ -250,12 +288,18 @@ final class Flight implements Choreographer.FrameCallback {
         if (!on || !c.isHardwareAccelerated()) return;
         if (out[5] > 0) c.drawRenderNode(picture);
         if (out[6] > 0) c.drawRenderNode(icon);
+        if (island) c.drawRenderNode(words);
     }
 
     /** Down, or no longer wanted: the icon is the page's again and the photograph is given back. */
     void end() {
         if (!on) return;
         on = moving = false;
+        if (island) {
+            InCallActivity.visible = false;
+            Island.landed();
+        }
+        island = false;
         a.ui.removeCallbacks(go);
         Choreographer.getInstance().removeFrameCallback(this);
         a.behind(0);
@@ -266,6 +310,7 @@ final class Flight implements Choreographer.FrameCallback {
         app = null;
         picture.discardDisplayList();
         icon.discardDisplayList();
+        words.discardDisplayList();
         bmp.recycle(); // 5 MB that would otherwise wait for the collector
         bmp = null;
     }

@@ -106,6 +106,50 @@ public final class TestCalls extends ConnectionService {
         }
     }
 
+    private static final String FACE = "face.png";
+
+    /** Gives test calls a picture, that many pixels wide: small ones and large ones are shown differently. 0: none. */
+    static void face(Context c, int px) {
+        java.io.File f = new java.io.File(c.getCacheDir(), FACE);
+        f.delete();
+        if (px < 1) return;
+        Bitmap b = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas k = new android.graphics.Canvas(b);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        k.scale(px / 100f, px / 100f);
+        p.setShader(new android.graphics.LinearGradient(0, 0, 60, 100, 0xFFFFB56B, 0xFF3E7CB1, android.graphics.Shader.TileMode.CLAMP));
+        k.drawRect(0, 0, 100, 100, p);
+        p.setShader(null);
+        p.setColor(0xFF2B1B17);
+        k.drawOval(27, 16, 73, 72, p);
+        p.setColor(0xFFC23B53);
+        k.drawOval(12, 74, 88, 140, p);
+        p.setColor(0xFFC98F6B);
+        k.drawRoundRect(42, 56, 58, 82, 8, 8, p);
+        p.setColor(0xFFE0A884);
+        k.drawOval(33, 26, 67, 70, p);
+        p.setColor(0xFF2B1B17);
+        k.drawArc(30, 18, 70, 54, 180, 180, true, p);
+        k.drawCircle(43, 47, 2, p);
+        k.drawCircle(57, 47, 2, p);
+        try (java.io.OutputStream o = new java.io.FileOutputStream(f)) {
+            b.compress(Bitmap.CompressFormat.PNG, 100, o);
+        } catch (java.io.IOException ignored) {
+        }
+    }
+
+    /** Who calls, if it is a test call with a picture. */
+    static com.f22.iosshell.Person who(Context c, String number) {
+        java.io.File f = new java.io.File(c.getCacheDir(), FACE);
+        if (!number.startsWith("55501") || !f.exists()) return null;
+        com.f22.iosshell.Person p = new com.f22.iosshell.Person();
+        p.name = "Asha Rai";
+        p.lookup = "test" + f.lastModified();
+        p.photo = Uri.fromFile(f) + "?" + f.lastModified();
+        p.numbers.add(number);
+        return p;
+    }
+
     static void incoming(Context c, String number) {
         Bundle x = new Bundle();
         x.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, Uri.fromParts("tel", number, null));
@@ -126,6 +170,7 @@ public final class TestCalls extends ConnectionService {
 
         @Override
         public void onAnswer() {
+            setAudioRoute(android.telecom.CallAudioState.ROUTE_SPEAKER);
             setActive();
         }
 
@@ -160,6 +205,7 @@ public final class TestCalls extends ConnectionService {
         Uri from = request.getExtras() == null ? null : request.getExtras().getParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS);
         Line l = new Line(from != null ? from : request.getAddress());
         l.setRinging();
+        l.setAudioRoute(android.telecom.CallAudioState.ROUTE_SPEAKER); // or a hand near the phone turns the screen off
         return l;
     }
 

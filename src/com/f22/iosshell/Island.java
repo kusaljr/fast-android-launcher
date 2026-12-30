@@ -297,11 +297,14 @@ final class Island implements Choreographer.FrameCallback {
     /** Where one side of the status bar stands, from that side of the screen; rest is where without an Island. */
     static float earX(int side, float rest) {
         Island i = inst;
-        return i == null || !i.attached ? rest : i.ears[side == Core.SIDE_NC ? 0 : 1];
+        if (i == null || !i.attached && !i.bowing()) return rest;
+        float x = i.ears[side == Core.SIDE_NC ? 0 : 1];
+        return i.attached || i.card ? i.attached ? x : rest : rest + (x - rest) * i.bow;
     }
 
     static float earAlpha() {
         Island i = inst;
+        if (i != null && i.bowing() && i.card) return 1 - i.bow;
         return i == null || !i.attached ? 1 : i.ears[2];
     }
 
@@ -314,6 +317,170 @@ final class Island implements Choreographer.FrameCallback {
     static boolean covering() {
         Island i = inst;
         return i != null && i.attached && i.big && i.ours;
+    }
+
+    // ───────────────────────── the call screen ─────────────────────────
+
+    /** What the call screen has to know of where it comes from: {left, top, right, bottom, radius}, then the middle of the picture on the card, or 0. */
+    static final int NEST = 7;
+    /** Longer than a hand-over ever takes: then something went wrong, and the Island goes on by itself. */
+    private static final int HAND_MS = 1600;
+
+    /** The Island's shape is the call screen's now, or about to be: until that is settled nothing here changes. */
+    private boolean handing;
+    /** What was in it, or will be: a call's pill or its card, or NONE. */
+    private int guest;
+    private boolean card;
+    private final Runnable lost = this::lost;
+
+    private void lost() {
+        handing = false;
+        if (attached && open() && !banner()) main.postDelayed(autoClose, AUTO_CLOSE_MS);
+        update();
+    }
+
+    /** How far the status bar has made room for the pill that is on its way, 0..1. */
+    private float bow;
+
+    private boolean bowing() {
+        return handing && !attached && bow > 0;
+    }
+
+    /** The call screen, closing, is this near to being the Island. */
+    static void bow(float near) {
+        Island i = inst;
+        near = U.clamp(near, 0, 1);
+        if (i == null || !i.handing || i.guest == NONE || Math.abs(near - i.bow) < 0.004f) return;
+        i.bow = near;
+        i.svc.redrawBar();
+    }
+
+    private void hold(int kind, boolean open) {
+        handing = true;
+        bow = 0;
+        guest = kind == RING || kind == CALL ? kind : NONE;
+        card = open;
+        main.removeCallbacks(autoClose);
+        main.removeCallbacks(lost);
+        main.postDelayed(lost, HAND_MS);
+    }
+
+    private void nest(float[] at) {
+        System.arraycopy(f, 0, at, 0, 5);
+        at[5] = card ? geo[0] - geo[4] / 2 + (EDGE + 22) * d : 0;
+        at[6] = card ? geo[6] + geo[5] / 2 : 0;
+    }
+
+    /** The notch, with nothing in it. */
+    private void bare(float[] at) {
+        float n = cutR > cutL ? cutR - cutL : 90 * d, x = cutR > cutL ? (cutL + cutR) / 2f : W / 2f, h = Math.max(cutB, 28 * d);
+        at[0] = x - n / 2;
+        at[1] = 0;
+        at[2] = x + n / 2;
+        at[3] = h;
+        at[4] = Math.min(h, n) / 2;
+        at[5] = at[6] = 0;
+    }
+
+    /**
+     * The call screen is about to open: it begins as exactly what is here, which stays until it is
+     * {@link #handed}. False if there is no Island to come out of.
+     */
+    static boolean lend(float[] at) {
+        Island i = inst;
+        if (i == null || i.W >= i.H || i.svc.islandBlocked()) return false;
+        boolean call = i.attached && (i.kind == RING || i.kind == CALL);
+        i.hold(call ? i.kind : NONE, call && i.sp[0] > 0.5f);
+        if (call) {
+            if (!i.animating) Core.nativeIsland(i.sp, i.sp[0], 0, i.geo, i.f);
+            i.nest(at);
+        } else {
+            i.bare(at);
+        }
+        return true;
+    }
+
+    /** The call screen has been drawn over it: gone at once, and nobody sees it. */
+    static void handed() {
+        Island i = inst;
+        if (i == null || !i.handing) return;
+        i.main.removeCallbacks(i.lost);
+        i.handing = false;
+        if (i.attached && (i.kind == RING || i.kind == CALL)) {
+            i.detach();
+            i.svc.redrawBar();
+        }
+        i.update();
+    }
+
+    /** Where the call screen has to go, now that it closes: the pill or the card it will be, or the notch if the call is over. */
+    static boolean borrow(float[] at) {
+        Island i = inst;
+        if (i == null || i.W >= i.H || i.svc.islandBlocked()) return false;
+        int k = CallService.ringing() != null ? RING : CallService.ongoing() ? CALL : NONE;
+        if (k == NONE) {
+            i.bare(at);
+            return true;
+        }
+        if (i.attached) i.detach();
+        i.hold(k, k == RING);
+        i.kind = k;
+        i.settle();
+        i.nest(at);
+        i.out[0] = 1;
+        i.out[1] = 0;
+        i.ears(0);
+        i.kind = NONE;
+        return true;
+    }
+
+    /** Springs and frame of what is about to be there, at rest. */
+    private void settle() {
+        layout();
+        sp[0] = sp[2] = card ? 1 : 0;
+        sp[1] = sp[3] = 0;
+        Core.nativeIsland(sp, sp[0], 0, geo, f);
+    }
+
+    /** The call screen has shrunk to what {@link #borrow} said: this is what is there from now on. */
+    static void landed() {
+        Island i = inst;
+        if (i == null || !i.handing) return;
+        i.main.removeCallbacks(i.lost);
+        i.handing = false;
+        int k = i.want();
+        if (k == i.guest && k != NONE && !i.attached) {
+            i.kind = k;
+            i.settle();
+            i.target = i.card ? 1 : 0;
+            i.out[0] = i.card ? 0 : 1;
+            i.out[1] = 0;
+            i.ears(0);
+            i.attach();
+            if (i.card) {
+                i.size(true);
+                i.opened = SystemClock.uptimeMillis();
+            }
+            i.svc.redrawBar();
+        }
+        i.update();
+    }
+
+    /** What the Island had in it, or will have, for the shape that has taken its place. In screen coordinates. */
+    static void ghost(Canvas c, float al, boolean face) {
+        Island i = inst;
+        if (i == null || i.guest == NONE || al < 0.02f) return;
+        int k = i.kind;
+        boolean l = i.live;
+        float g = i.goal;
+        i.kind = i.guest;
+        i.view.faceless = !face;
+        if (i.card) i.view.expanded(c, al);
+        else i.view.compact(c, al);
+        i.view.faceless = false;
+        i.kind = k;
+        i.live = l;
+        i.goal = g;
     }
 
     static void create(ShellService s, WindowManager wm) {
@@ -470,6 +637,7 @@ final class Island implements Choreographer.FrameCallback {
     private final Runnable updater = this::update;
 
     private void update() {
+        if (handing) return;
         if (!listening && SystemClock.uptimeMillis() - lastListen > 5000) listen();
         int want = want();
         if (want == NONE) {
@@ -1012,8 +1180,9 @@ final class Island implements Choreographer.FrameCallback {
         switch (kind) {
             case RING:
             case CALL:
+                hold(kind, true); // the call screen takes it from here
                 CallService.show(svc);
-                break;
+                return;
             case APP_RING:
             case APP_CALL: {
                 AppCalls.C app = kind == APP_RING ? AppCalls.ringing() : AppCalls.ongoing();
@@ -1112,6 +1281,9 @@ final class Island implements Choreographer.FrameCallback {
         private final float[] hx = new float[6], hy = new float[6], hr = new float[6];
         private final int[] hid = new int[6];
         private int hn, pressed;
+        /** The caller's picture is drawn by the call screen, which takes it along. */
+        private boolean faceless;
+        private final Runnable again = this::invalidate;
         private float downX, downY, seekL, seekR, seek = -1;
         private boolean moved, swipedUp, held;
 
@@ -1508,8 +1680,8 @@ final class Island implements Choreographer.FrameCallback {
                     if (call == null) return;
                     Person who = CallService.person(svc, call);
                     String name = CallService.name(svc, call), num = Tel.pretty(CallService.number(call));
-                    Ui.avatar(c, ax, cy, 22 * d, who != null ? Ui.initials(who.name) : "", who != null ? Tel.photo(svc, who.photo) : null);
-                    if (al < 0.99f) {
+                    if (!faceless) Faces.draw(c, svc, who != null ? who.name : "", who != null ? who.photo : null, ax, cy, 22 * d, again);
+                    if (al < 0.99f && !faceless) {
                         p.setColor(U.alpha(0xFF000000, 1 - al));
                         c.drawCircle(ax, cy, 23 * d, p);
                     }

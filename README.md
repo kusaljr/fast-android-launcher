@@ -74,11 +74,11 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Custom iOS status bar** replacing stock icons when enabled via ADB/Shizuku.
 
 ### Five Bundled Native Apps
-- **Phone (`PhoneActivity`):** Full default-dialer role holder with Favorites, Recents, Contacts, T9 keypad search in Rust, and iOS-style in-call screen.
+- **Phone (`PhoneActivity`):** Full default-dialer role holder in Liquid Glass: Calls (favorites as faces above the recents), Contacts and a keypad with T9 matches, on a glass dock whose search button pours out into a field. A call shows the contact's picture over the whole screen, or as a drop of liquid if it is a small one, and its screen pours out of the Dynamic Island and flattens back into its pill.
 - **Clock (`ClockActivity`):** World Clock, repeating Alarms, Stopwatch, and Timers synced with the Dynamic Island.
-- **Notes (`NotesActivity`):** SQLite-backed notes, folders, pinning, Recently Deleted, checklist formatting, and Rust full-text search.
-- **Calendar (`CalendarActivity`):** An offline Nepali patro for 2080–2099 BS: a swiped month with tithi and Gregorian dates, moon phase, nakshatra, sunrise and sunset (Kathmandu) for any day, a year overview, and 53 festivals and public holidays. Rust computes all of it from the positions of the Sun and the Moon.
-- **Calculator (`CalcActivity`):** Basic + scientific modes with Rust expression evaluation and persistent calculation history.
+- **Notes (`NotesActivity`):** Laid out like iOS 26: floating glass buttons, a glass search field at the bottom that rides on the keyboard, inset cards with round swipe actions, and a plain page with checklists, bullets and numbered lists that continue by themselves. SQLite-backed, with folders, pinning, Recently Deleted and Rust full-text search.
+- **Calendar (`CalendarActivity`):** An offline Nepali patro for 2080–2099 BS that switches between BS and AD months (AD 2000–2099): a swiped month with tithi and Gregorian dates, moon phase, nakshatra, sunrise and sunset (Kathmandu) for any day, a year overview, and 53 festivals and public holidays. Rust computes all of it from the positions of the Sun and the Moon.
+- **Calculator (`CalcActivity`):** Black like Apple's, opening with only the basic keys; a small `f(x)` drop above them is tapped or pulled up into a tray of scientific ones that follows the finger (motion and layout in Rust). Rust expression evaluation and persistent calculation history.
 
 ## Architecture
 
@@ -93,8 +93,11 @@ ios-shell/
 │   ├── calls.rs            # VoIP notification parsing & locked call screen motion
 │   ├── island.rs           # Dynamic Island layout & springs
 │   ├── reveal.rs           # Home Screen entrance after an unlock
-│   ├── land.rs             # A bundled app shrinking into its icon
+│   ├── land.rs             # A bundled app shrinking into its icon, or a call into the Island
+│   ├── notes.rs            # Notes' bottom bar and list marks
+│   ├── phone.rs            # Phone dock, keypad, caller's drop, backdrops, call screen out of the Island
 │   ├── apps.rs             # T9 search, notes search, alarm/time formatting
+│   ├── calcpad.rs          # Calculator keys and the scientific tray that pours out above them
 │   └── calc.rs             # Scientific expression parser & formatter
 ├── src/com/f22/iosshell/   # Pure Android SDK Java UI & system integration
 ├── res/                    # Vector drawables, adaptive icons, styles, strings
@@ -116,7 +119,7 @@ Override `SDK=/path/to/android/sdk` if your Android SDK is not at `$HOME/Library
 ```bash
 ./build.sh
 ```
-Runs host `cargo test` (80 Rust tests), compiles `libiosshell.so` (`aarch64-linux-android`), packages/aligns/signs `ios-shell.apk`, and enforces the `< 1 MB` APK budget.
+Runs host `cargo test` (128 Rust tests), compiles `libiosshell.so` (`aarch64-linux-android`), packages/aligns/signs `ios-shell.apk`, and enforces the `< 1 MB` APK budget.
 
 ### Install on device
 ```bash

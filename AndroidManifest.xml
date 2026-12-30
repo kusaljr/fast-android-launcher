@@ -312,7 +312,7 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
-            android:theme="@style/AppDark" />
+            android:theme="@style/AppGlass" />
 
         <!-- A Signal / WhatsApp / Messenger call ringing on the locked phone. -->
         <activity

@@ -1,11 +1,14 @@
 package com.f22.iosshell;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.CornerPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.util.LruCache;
 
 /**
  * Line and solid glyphs for the bundled apps and the Dynamic Island, in the spirit of SF Symbols.
@@ -20,7 +23,7 @@ final class G {
             BT = 27, PAUSE = 28, PLAY = 29, NEXT = 30, PREV = 31, MERGE = 32, SWAP = 33,
             BACKSPACE = 34, PHONE = 35, PHONE_DOWN = 36, BELL = 37, LIST = 38, FOLDER_PLUS = 39,
             STAR_FILL = 40, VOICEMAIL = 41, ARROW_IN = 42, ARROW_OUT = 43, COPY = 44, MUSIC = 45,
-            CHEV_D = 46, SORT = 47, CALC = 48, STOP = 49, FLAG = 50, EAR = 51, CALENDAR = 52;
+            CHEV_D = 46, SORT = 47, CALC = 48, STOP = 49, FLAG = 50, EAR = 51, CALENDAR = 52, DOTS = 53;
 
     private static final Paint s = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Path p = new Path();
@@ -48,6 +51,13 @@ final class G {
         for (int i = 2; i < xy.length; i += 2) p.lineTo(xy[i], xy[i + 1]);
         if (close) p.close();
         c.drawPath(p, paint);
+    }
+
+    /** The same with round corners, as SF Symbols have them. */
+    private static void bend(Canvas c, boolean close, float rad, float... xy) {
+        s.setPathEffect(new CornerPathEffect(rad));
+        poly(c, s, close, xy);
+        s.setPathEffect(null);
     }
 
     private static void star(Canvas c, float cx, float cy, float rad, Paint paint) {
@@ -142,8 +152,10 @@ final class G {
             case TRASH:
                 c.drawLine(cx - h * 0.8f, cy - h * 0.55f, cx + h * 0.8f, cy - h * 0.55f, s);
                 c.drawLine(cx - h * 0.25f, cy - h * 0.86f, cx + h * 0.25f, cy - h * 0.86f, s);
-                poly(c, s, false, cx - h * 0.6f, cy - h * 0.55f, cx - h * 0.48f, cy + h * 0.86f,
-                        cx + h * 0.48f, cy + h * 0.86f, cx + h * 0.6f, cy - h * 0.55f);
+                bend(c, false, h * 0.24f, cx - h * 0.6f, cy - h * 0.55f, cx - h * 0.5f, cy + h * 0.86f,
+                        cx + h * 0.5f, cy + h * 0.86f, cx + h * 0.6f, cy - h * 0.55f);
+                c.drawLine(cx - h * 0.2f, cy - h * 0.24f, cx - h * 0.16f, cy + h * 0.52f, s);
+                c.drawLine(cx + h * 0.2f, cy - h * 0.24f, cx + h * 0.16f, cy + h * 0.52f, s);
                 break;
             case INFO:
                 c.drawCircle(cx, cy, h * 0.86f, s);
@@ -167,22 +179,22 @@ final class G {
                 c.restore();
                 break;
             case SHARE:
-                poly(c, s, false, cx - h * 0.3f, cy - h * 0.2f, cx - h * 0.62f, cy - h * 0.2f, cx - h * 0.62f, cy + h * 0.86f,
+                bend(c, false, h * 0.26f, cx - h * 0.3f, cy - h * 0.2f, cx - h * 0.62f, cy - h * 0.2f, cx - h * 0.62f, cy + h * 0.86f,
                         cx + h * 0.62f, cy + h * 0.86f, cx + h * 0.62f, cy - h * 0.2f, cx + h * 0.3f, cy - h * 0.2f);
                 c.drawLine(cx, cy + h * 0.3f, cx, cy - h * 0.9f, s);
                 poly(c, s, false, cx - h * 0.3f, cy - h * 0.6f, cx, cy - h * 0.92f, cx + h * 0.3f, cy - h * 0.6f);
                 break;
             case COMPOSE:
-                poly(c, s, false, cx + h * 0.1f, cy - h * 0.7f, cx - h * 0.78f, cy - h * 0.7f, cx - h * 0.78f, cy + h * 0.8f,
+                bend(c, false, h * 0.36f, cx + h * 0.1f, cy - h * 0.7f, cx - h * 0.78f, cy - h * 0.7f, cx - h * 0.78f, cy + h * 0.8f,
                         cx + h * 0.7f, cy + h * 0.8f, cx + h * 0.7f, cy - h * 0.05f);
                 poly(c, s, false, cx + h * 0.86f, cy - h * 0.9f, cx - h * 0.08f, cy + h * 0.04f, cx - h * 0.2f, cy + h * 0.24f,
                         cx, cy + h * 0.12f, cx + h * 0.94f, cy - h * 0.82f);
                 break;
             case CHECKLIST:
-                for (int i = -1; i <= 1; i++) {
-                    float y = cy + i * h * 0.6f;
-                    c.drawCircle(cx - h * 0.62f, y, h * 0.2f, i == -1 ? f : s);
-                    c.drawLine(cx - h * 0.14f, y, cx + h * 0.84f, y, s);
+                for (int i = -1; i <= 1; i += 2) {
+                    float y = cy + i * h * 0.46f;
+                    c.drawCircle(cx - h * 0.54f, y, h * 0.32f, i == -1 ? f : s);
+                    c.drawLine(cx + h * 0.08f, y, cx + h * 0.9f, y, s);
                 }
                 break;
             case UNDO:
@@ -203,12 +215,17 @@ final class G {
             }
             case FOLDER:
             case FOLDER_PLUS:
-                poly(c, s, true, cx - h * 0.86f, cy - h * 0.62f, cx - h * 0.26f, cy - h * 0.62f, cx - h * 0.06f, cy - h * 0.38f,
+                bend(c, true, h * 0.24f, cx - h * 0.86f, cy - h * 0.62f, cx - h * 0.26f, cy - h * 0.62f, cx - h * 0.06f, cy - h * 0.38f,
                         cx + h * 0.86f, cy - h * 0.38f, cx + h * 0.86f, cy + h * 0.68f, cx - h * 0.86f, cy + h * 0.68f);
                 if (g == FOLDER_PLUS) {
                     c.drawLine(cx - h * 0.26f, cy + h * 0.15f, cx + h * 0.26f, cy + h * 0.15f, s);
                     c.drawLine(cx, cy - h * 0.11f, cx, cy + h * 0.41f, s);
+                } else {
+                    c.drawLine(cx - h * 0.84f, cy - h * 0.06f, cx + h * 0.84f, cy - h * 0.06f, s);
                 }
+                break;
+            case DOTS:
+                for (int i = -1; i <= 1; i++) c.drawCircle(cx + i * h * 0.62f, cy, w * 1.15f, f);
                 break;
             case MORE:
                 c.drawCircle(cx, cy, h * 0.86f, s);
@@ -351,6 +368,26 @@ final class G {
             default:
                 break;
         }
+    }
+
+    private static final LruCache<Long, Bitmap> stamps = new LruCache<>(48);
+
+    /**
+     * The same glyph from a picture that is made once: for what is drawn again in every frame of a scroll,
+     * where strokes, circles and clips each cost the GPU's thread more than a whole row of text.
+     * Only for sizes and colours that stay as they are.
+     */
+    static void stamp(Canvas c, int g, float cx, float cy, float size, int color) {
+        int px = (int) Math.ceil(size * 1.2f) + 2;
+        long key = (long) color << 32 | (long) g << 20 | Math.round(size * 8) & 0xFFFFF;
+        Bitmap b = stamps.get(key);
+        if (b == null) {
+            b = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+            draw(new Canvas(b), g, px / 2f, px / 2f, size, color);
+            b.prepareToDraw();
+            stamps.put(key, b);
+        }
+        c.drawBitmap(b, Math.round(cx - px / 2f), Math.round(cy - px / 2f), U.bmp);
     }
 
     /** A round button face with a glyph, the building block of the in-call and island controls. */

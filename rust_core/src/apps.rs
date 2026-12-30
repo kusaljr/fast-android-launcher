@@ -306,7 +306,7 @@ pub(crate) fn note_score(title: &[u16], body: &[u16], q: &[u16]) -> (i32, i32) {
     (score, first)
 }
 
-struct Chars {
+pub(crate) struct Chars {
     env: Env,
     s: Obj,
     p: *const u16,
@@ -314,7 +314,7 @@ struct Chars {
 }
 
 impl Chars {
-    unsafe fn get(env: Env, s: Obj) -> Chars {
+    pub(crate) unsafe fn get(env: Env, s: Obj) -> Chars {
         if s.is_null() {
             return Chars { env, s, p: core::ptr::null(), n: 0 };
         }
@@ -324,12 +324,12 @@ impl Chars {
         Chars { env, s, p, n: if p.is_null() { 0 } else { len(env, s).max(0) as usize } }
     }
 
-    unsafe fn s(&self) -> &[u16] {
+    pub(crate) unsafe fn s(&self) -> &[u16] {
         if self.n == 0 { &[] } else { core::slice::from_raw_parts(self.p, self.n) }
     }
 
     /// Unpins the characters; the Java reference itself stays valid.
-    unsafe fn release(&self) {
+    pub(crate) unsafe fn release(&self) {
         if !self.p.is_null() {
             let rel: unsafe extern "C" fn(Env, Obj, *const u16) = vt(self.env, RELEASE_STRING_CHARS);
             rel(self.env, self.s, self.p);
@@ -338,7 +338,7 @@ impl Chars {
 
     /// For an array element: unpin and drop the local reference, so a long loop cannot
     /// overflow the local reference table.
-    unsafe fn done(self) {
+    pub(crate) unsafe fn done(self) {
         self.release();
         delete_local(self.env, self.s);
     }

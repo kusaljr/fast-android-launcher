@@ -121,7 +121,8 @@ public final class CallService extends InCallService {
     static Person person(Context ctx, Call c) {
         Person p = who.get(c);
         if (p == null) {
-            p = Tel.find(ctx, number(c));
+            p = TestCalls.who(ctx, number(c));
+            if (p == null) p = Tel.find(ctx, number(c));
             who.put(c, p == null ? NOBODY : p);
         }
         return p == NOBODY ? null : p;
@@ -272,6 +273,8 @@ public final class CallService extends InCallService {
     public void onCallAdded(Call call) {
         calls.add(call);
         call.registerCallback(cb, main);
+        U.ensure(this);
+        Faces.call(this, person(this, call), name(this, call), null);
         // The full screen takes outgoing calls at once, and incoming ones when the phone is locked
         // or nothing else can announce them. Unlocked, a ringing call is the Island's.
         if (state(call) != Call.STATE_RINGING || lockedNow() || !Island.available()) show(this);
@@ -283,6 +286,7 @@ public final class CallService extends InCallService {
         call.unregisterCallback(cb);
         calls.remove(call);
         who.remove(call);
+        if (calls.isEmpty()) Faces.over();
         sync();
     }
 

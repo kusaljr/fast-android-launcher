@@ -64,8 +64,8 @@ final class Core {
 
     /**
      * One of our own apps shrinking from the full screen into its icon, t seconds in. geo = {screen width,
-     * height, its corner radius, middle x, y of the icon, its side, its corner radius, 1 if there is one};
-     * out = {left, top, right, bottom, corner radius, picture alpha, icon alpha, how far back Home still
+     * height, its corner radius, middle x, y of the icon, its side, its corner radius, 1 if there is one, its
+     * height to its side}; out = {left, top, right, bottom, corner radius, picture alpha, icon alpha, how far back Home still
      * is}. False once it is down.
      */
     static native boolean nativeLand(float t, float[] geo, float[] out);
@@ -84,6 +84,18 @@ final class Core {
     /** Evaluates a calculator expression into out[0]. 0 ok, 1 syntax error, 2 undefined / overflow. */
     static native int nativeCalc(String expr, int deg, double[] out);
 
+    /** Sizes of nativeCalcPad's out: its head, then CALC_PER for each of the 20 basic and 30 scientific keys. */
+    static final int CALC_HEAD = 8, CALC_PER = 6, CALC_KEYS = 50;
+
+    /**
+     * The calculator's keys (calcpad.rs). op: 0 lay out in width x, from out[0] down to y; 1 press key x, 2 let go of
+     * it; 3 the tray was dragged by y; 4 let go of at y px/s; 5 a frame of x seconds; 6 fold it in (x 0) or out (1), at
+     * once if y is 1; 7 what is at x, y: the key + 1, 51 for the tray, 0 for nothing. Else 1 while something moves.
+     * out = tray {left, top, right, bottom, radius}, how far it is out, where the display ends, spare; then {middle x,
+     * y, half width, half height, light, alpha} for each key.
+     */
+    static native int nativeCalcPad(int op, float x, float y, float d, float[] out);
+
     /** Display form: at most sig (1..15) significant digits, optional thousands separators, d.dddE±x when it will not fit. */
     static native String nativeCalcFmt(double v, int sig, int group);
 
@@ -92,6 +104,23 @@ final class Core {
 
     /** Full-text search: pairs of (note index, offset of the first hit in the body or -1), best first. */
     static native int[] nativeSearchNotes(String[] titles, String[] bodies, String query);
+
+    /** Length of nativeNoteBar's state, where its shapes begin, and where the cross's share is. */
+    static final int NOTE_BAR = 32, NOTE_OUT = 16, NOTE_CROSS = 13, NOTE_OPEN = 4;
+
+    /**
+     * The glass at the bottom of a page of Notes (notes.rs). s, kept by the caller, begins with {width, density,
+     * tools or 0 for a search field, 1 if there is a round button}. op: 0 lay out in width x at density y; 1 move
+     * apart for the keyboard (x 1) or back (x 0), 2 show the cross (x 1) or not, both at once if y is 1; 3 press the
+     * capsule (x 0) or the round button (x 1), 4 let go of it; 5 a frame of x seconds. Returns 1 while something moves.
+     * From NOTE_OUT on: capsule {middle x, y, half width, half height, radius}, round button {same}, their reach.
+     */
+    static native int nativeNoteBar(int op, float x, float y, float[] s);
+
+    static final int MARK_BOX = 1, MARK_DONE = 2, MARK_DOT = 3, MARK_DASH = 4, MARK_NUMBER = 5;
+
+    /** What a line of a note begins with: out = {length of the mark, one of MARK_* or 0, the number}. */
+    static native void nativeNoteMark(String line, int[] out);
 
     /** out = {words, characters, lines}. */
     static native void nativeTextStats(String text, int[] out);
@@ -334,9 +363,58 @@ final class Core {
 
     /**
      * out = {first day since 1970, days, number of events, the tithi of each of 32 days, then
-     * day << 8 | event for each event}. False outside the table.
+     * day << 8 | event for each event}. A Gregorian month or a Nepali one; false outside the years it has.
      */
-    static native boolean nativePatroMonth(int year, int month, int[] out);
+    static native boolean nativePatroMonth(boolean ad, int year, int month, int[] out);
+
+    // ───────────────────────── Phone (phone.rs) ─────────────────────────
+
+    static final int DOCK_OUT = 31, PAD_OUT = 33;
+    /** Events of nativeDock: (result >> 8) & 255, with their number in result >> 16. Bit 0: still moving. */
+    static final int DOCK_TAB = 1, DOCK_SEARCH = 2, DOCK_BACK = 3, DOCK_TICK = 4;
+
+    /**
+     * The Phone's dock. op: 0 begin (x width, y density), 1 choose tab x (y 1: glide), 2 down, 3 move, 4 up,
+     * 5 cancel, 6 a frame of x seconds, 7 search (x 1 or 0; y 1: at once).
+     * out = tabs' glass {middle x, y, half width, half height, radius}, search glass {the same}, how far the
+     * two flow together, lens {the same five}, its presence, its lift, alpha of the tabs, of the field,
+     * height of the strip, then {middle x, scale, chosen} for each tab, and the scale of a pressed button.
+     */
+    static native int nativeDock(int op, float x, float y, float[] out);
+
+    /**
+     * The keypad. op: 0 lay out in width x, down to y, 1 down, 2 move, 3 up, 4 cancel, 5 a frame of x seconds.
+     * The event is the key + 1, when it goes down and when it is let go on the same one; 12 is the call
+     * button, 13 takes a digit back. out = {diameter, first key x, y, step x, y}, then {scale, light} each.
+     */
+    static native int nativePad(int op, float x, float y, float d, float[] out);
+
+    /** Where each character of the number belongs: digits keep slots 0.., what stands after digit i is 48 + i. */
+    static native void nativeDigits(int[] slots, float[] xs, int n, float size);
+
+    /** out = {text size}, then {x, presence} of each character. True while they move. */
+    static native boolean nativeDigitsStep(float dt, float[] out);
+
+    /** A drop of radius 1 at t seconds: 72 points {x, y}, then two rings {radius, strength}. */
+    static native void nativeDrop(float t, float amp, float[] out);
+
+    /**
+     * The call screen pouring out of the Island (target 1) or back into it (0). Steps state = {height, velocity,
+     * width, velocity}. geo = the Island's {left, top, right, bottom, radius}, the display's {width, height,
+     * corner radius}; out = the shape's {left, top, right, bottom, radius}, how black it is, alpha of the
+     * Island's contents and of the screen's, the way of the picture across and down, the shade behind, how far
+     * the middle of the lower edge and of the sides run ahead (px).
+     */
+    static native boolean nativePour(float[] state, float target, float dt, float[] geo, float[] out);
+
+    /** The scale of each of out.length buttons springing up in turn. False once all of them stand. */
+    static native boolean nativePop(float t, float[] out);
+
+    /**
+     * Melts a picture in place: sharp down to `from`, a soft blur from `to` on, all of it if both are 0.
+     * The veil's alpha is how much of its colour lies over the melted part. Any thread.
+     */
+    static native boolean nativeMelt(int[] argb, int w, int h, float from, float to, int veil, float vivid);
 
     static String formatDateNow() {
         Calendar cal = Calendar.getInstance();

@@ -78,7 +78,7 @@ final class Builtin extends View {
         U.text.setTextAlign(al);
     }
 
-    private static final String[] EN_HEAD = {"S", "M", "T", "W", "T", "F", "S"};
+    static final String[] EN_HEAD = {"S", "M", "T", "W", "T", "F", "S"};
 
     private static void calendar(Canvas c, float w, float h, boolean night) {
         int bg = night ? 0xFF1C1C1E : 0xFFFFFFFF, fg = night ? 0xFFFFFFFF : 0xFF000000;
@@ -156,7 +156,7 @@ final class Builtin extends View {
         } else {
             top = m * 0.7f; // the date beside it names the month
         }
-        Patro.Month mo = bs != null ? Patro.month(bs.year, bs.month) : null;
+        Patro.Month mo = bs != null ? Patro.month(false, bs.year, bs.month) : null;
         int lead = ((dow - (day - 1)) % 7 + 7) % 7;
         int rows = (lead + days + 6) / 7;
         float cw = gw / 7, foot = tall && sky != null ? 36 * u : 0,

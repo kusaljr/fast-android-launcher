@@ -17,7 +17,7 @@ const THROW: f32 = 1.6;
 /// By now everything is within half a pixel, and is put exactly where it belongs.
 pub(crate) const END: f32 = 0.66;
 
-pub(crate) const GEO: usize = 8;
+pub(crate) const GEO: usize = 9;
 pub(crate) const OUT: usize = 8;
 
 /// What is left of 1 on the way to 0, having set off at `v` per second.
@@ -26,19 +26,19 @@ fn left(w: f32, t: f32, x: f32, v: f32) -> f32 {
 }
 
 /// `t` seconds in. geo = {screen width, height, its corner radius, middle x and y of the icon, its side,
-/// its corner radius, 1 if there is an icon there}. out = {left, top, right, bottom, corner radius,
+/// its corner radius, 1 if there is an icon there, its height to its side: 1, but for the Island}. out = {left, top, right, bottom, corner radius,
 /// picture alpha, icon alpha, how far back Home still is (1..0)}. False once it is down.
 pub(crate) fn land(t: f32, geo: &[f32; GEO], out: &mut [f32; OUT]) -> bool {
-    let [sw, sh, sr, ix, iy, side, ir, icon] = *geo;
+    let [sw, sh, sr, ix, iy, side, ir, icon, flat] = *geo;
     if t >= END || sw <= 0.0 {
-        let h = side / 2.0;
-        *out = [ix - h, iy - h, ix + h, iy + h, ir, 0.0, icon, 0.0];
+        let (h, v) = (side / 2.0, side * flat / 2.0);
+        *out = [ix - h, iy - v, ix + h, iy + v, ir, 0.0, icon, 0.0];
         return false;
     }
     let t = maxf(t, 0.0);
     let (size, shape) = (left(SIZE, t, 1.0, 0.0), left(SHAPE, t, 1.0, 0.0));
     let w = side + (sw - side) * size;
-    let h = w * (1.0 + (sh / sw - 1.0) * shape);
+    let h = w * (flat + (sh / sw - flat) * shape);
     let x = ix + left(PLACE, t, sw / 2.0 - ix, 0.0);
     let y = iy + left(PLACE, t, sh / 2.0 - iy, -THROW * sh);
     let done = 1.0 - size;
@@ -69,9 +69,9 @@ mod tests {
     use super::*;
 
     /// The F22: an icon in the grid, one in the dock, and none.
-    const GRID: [f32; GEO] = [720.0, 1600.0, 60.0, 108.0, 544.0, 113.0, 26.0, 1.0];
-    const DOCK: [f32; GEO] = [720.0, 1600.0, 60.0, 612.0, 1476.0, 113.0, 26.0, 1.0];
-    const NONE: [f32; GEO] = [720.0, 1600.0, 60.0, 360.0, 800.0, 113.0, 26.0, 0.0];
+    const GRID: [f32; GEO] = [720.0, 1600.0, 60.0, 108.0, 544.0, 113.0, 26.0, 1.0, 1.0];
+    const DOCK: [f32; GEO] = [720.0, 1600.0, 60.0, 612.0, 1476.0, 113.0, 26.0, 1.0, 1.0];
+    const NONE: [f32; GEO] = [720.0, 1600.0, 60.0, 360.0, 800.0, 113.0, 26.0, 0.0, 1.0];
 
     fn at(t: f32, g: &[f32; GEO]) -> ([f32; OUT], bool) {
         let mut o = [0f32; OUT];
