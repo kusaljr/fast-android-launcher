@@ -136,6 +136,9 @@ final class Art {
     /** Accent, ink on the accent, shade; see island.rs. */
     final int[] colors = {0xFFE4E4E4, 0xFF202020, 0xFF1C1C1E};
 
+    /** The cover's own two main colours, as light. */
+    final int[] light = {0xFFECECEC, 0xFFECECEC};
+
     /** cardW 0: only what the pill needs. */
     static Art load(Context c, MediaController mc, int iconPx, int thumbPx, int cardW, int cardH) {
         Art a = new Art();
@@ -154,10 +157,28 @@ final class Art {
             int[] px = new int[EDGE * EDGE];
             crop(b, EDGE, EDGE).getPixels(px, 0, EDGE, 0, 0, EDGE, EDGE);
             Core.nativePalette(px, a.colors);
+            Core.nativeCoverLight(px, a.light);
             if (cardW > 0) a.card = shade(crop(b, cardW, cardH), a.colors[2]);
         } catch (RuntimeException ignored) {
         }
         return a;
+    }
+
+    /** The part of the cover that a w x h line of text shows, as glass; null without a cover. Not for the main thread. */
+    static Bitmap glass(MediaController mc, int w, int h) {
+        try {
+            Bitmap b = source(mc);
+            if (b == null || w <= 0 || h <= 0) return null;
+            int tall = Math.max(w, h);
+            int[] px = new int[w * tall];
+            crop(b, w, tall).getPixels(px, 0, w, 0, 0, w, tall);
+            int y = Core.nativeCoverGlass(px, w, h);
+            Bitmap out = Bitmap.createBitmap(px, y * w, w, w, h, Bitmap.Config.ARGB_8888);
+            out.prepareToDraw();
+            return out;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** Just the cover, px square, or null when the track has none. Not for the main thread. */

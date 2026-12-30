@@ -4,10 +4,14 @@ import android.app.WallpaperColors;
 import android.app.WallpaperManager;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,6 +35,14 @@ final class LockWall {
     Bitmap mask;
     /** The wallpaper blurred, for the glass to stand on. */
     Bitmap frost;
+
+    /** How far the light on the ridge reaches, dp. */
+    static final float GLOW = 34;
+    /** The skyline's height in each column, or null; then the ridge drawn glowing and as a hairline, and the light's head. */
+    float[] ridge;
+    Bitmap line, thin, head;
+    /** The first screen row of those two, and the screen's height. */
+    int lineTop, height;
 
     private static LockWall sLast;
 
@@ -95,9 +107,11 @@ final class LockWall {
             Arrays.fill(px, c != null ? c.getPrimaryColor().toArgb() : 0xFF303844);
         }
         LockWall look = new LockWall();
+        float[] ridge = new float[w];
         byte[] mask = new byte[w * h];
-        int rows = Core.nativeWallpaper(px, w, h, top, left, right, look.v, mask);
+        int rows = Core.nativeWallpaper(px, w, h, top, left, right, look.v, mask, ridge);
         if (look.v[BOTTOM] <= 0f) return null;
+        if (ridge[0] >= 0f) look.trace(ridge, sw, sh);
         if (rows > 0) {
             look.mask = Bitmap.createBitmap(w, rows, Bitmap.Config.ALPHA_8);
             look.mask.copyPixelsFromBuffer(ByteBuffer.wrap(mask, 0, w * rows));
@@ -106,6 +120,58 @@ final class LockWall {
         Core.nativeBlur(px, w, h, 13, 1.45f); // the look of HomeActivity.loadWallpaper, at this size
         look.frost = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
         return look;
+    }
+
+    /** Draws the ridge once and for all: from here on the light on it is a matter of moving a clip. */
+    private void trace(float[] r, int sw, int sh) {
+        float d = U.d, lo = 1f, hi = 0f;
+        for (float y : r) {
+            lo = Math.min(lo, y);
+            hi = Math.max(hi, y);
+        }
+        height = sh;
+        lineTop = (int) (lo * sh - GLOW * d);
+        int h = (int) Math.ceil((hi - lo) * sh + 2 * GLOW * d);
+        float step = (float) sw / r.length;
+        Path path = new Path();
+        path.moveTo(-step, r[0] * sh - lineTop);
+        for (int i = 0; i < r.length; i++) { // through the midpoints, so the columns never show
+            float x = (i + 0.5f) * step, y = r[i] * sh - lineTop, y1 = r[Math.min(i + 1, r.length - 1)] * sh - lineTop;
+            path.quadTo(x, y, x + step / 2, (y + y1) / 2);
+        }
+        path.lineTo(sw + step, r[r.length - 1] * sh - lineTop);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        thin = Bitmap.createBitmap(sw, h, Bitmap.Config.ALPHA_8);
+        p.setStrokeWidth(1.1f * d);
+        new Canvas(thin).drawPath(path, p);
+        line = Bitmap.createBitmap(sw, h, Bitmap.Config.ALPHA_8);
+        Canvas c = new Canvas(line);
+        p.setStrokeWidth(4 * d);
+        p.setAlpha(100);
+        p.setMaskFilter(new BlurMaskFilter(7 * d, BlurMaskFilter.Blur.NORMAL));
+        c.drawPath(path, p);
+        p.setStrokeWidth(2.2f * d);
+        p.setAlpha(120);
+        p.setMaskFilter(new BlurMaskFilter(2 * d, BlurMaskFilter.Blur.NORMAL));
+        c.drawPath(path, p);
+        p.setMaskFilter(null);
+        p.setStrokeWidth(1.3f * d);
+        p.setAlpha(200);
+        c.drawPath(path, p);
+        p.setAlpha(255);
+        int g = Math.round(GLOW * d);
+        head = Bitmap.createBitmap(2 * g, 2 * g, Bitmap.Config.ALPHA_8);
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new RadialGradient(g, g, g, new int[]{0xFF000000, 0xF2000000, 0x70000000, 0x24000000, 0},
+                new float[]{0, 0.07f, 0.18f, 0.48f, 1}, Shader.TileMode.CLAMP));
+        new Canvas(head).drawCircle(g, g, g, p);
+        head.prepareToDraw();
+        thin.prepareToDraw();
+        line.prepareToDraw();
+        ridge = r;
     }
 
     /** The wallpaper centre-cropped to w x h, as the system shows it; null if it may not be read. */

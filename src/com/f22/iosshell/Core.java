@@ -161,6 +161,15 @@ final class Core {
     /** Colours of the music card from (up to 1024) pixels of the art: out = {accent, ink on it, shade}. */
     static native void nativePalette(int[] argb, int[] out);
 
+    /** The cover's two main colours as light on a wallpaper, from as many pixels. */
+    static native void nativeCoverLight(int[] argb, int[] out);
+
+    /**
+     * Turns a cover, w wide, into glass to cut a line of text from, bright enough to read. Returns the first
+     * of the `rows` rows that show the most of it; only those are done.
+     */
+    static native int nativeCoverGlass(int[] argb, int w, int rows);
+
     // ───────────────────────── calls in other apps (calls.rs) ─────────────────────────
 
     static final int CALL_CATEGORY = 1, CALL_LIVE = 2, CALL_FULL = 4, CALL_ANSWER = 8, CALL_DECLINE = 16, CALL_END = 32;
@@ -283,10 +292,19 @@ final class Core {
     /**
      * Reads a small copy of the wallpaper: finds the skyline, fits the clock's height to it and masks
      * the subject in front of it. top, left, right bound the clock as fractions. For out see
-     * {@link LockWall}; the return value is the number of mask rows, 0 for no depth effect.
+     * {@link LockWall}; the return value is the number of mask rows, 0 for no depth effect. ridge gets
+     * the height of the skyline in each of the w columns; its first is negative if there is none.
      */
     static native int nativeWallpaper(int[] argb, int w, int h, float top, float left, float right,
-            float[] out, byte[] mask);
+            float[] out, byte[] mask, float[] ridge);
+
+    /**
+     * The light on that ridge, `at` (0..1) of the song: out = {its height, glow of the line behind it, size of
+     * its head}. It breathes with energy 1; t may start over every {@link #LIGHT_LOOP} seconds.
+     */
+    static native void nativeLight(float[] ridge, float at, float t, float energy, float[] out);
+
+    static final int LIGHT_LOOP = 20;
 
     /** Clock bottom above a resting deck of that many cards, nc of the way to compact. */
     static native float nativeClockBottom(int cards, float full, float compact,

@@ -204,6 +204,151 @@ pub(crate) fn palette(px: &[u32]) -> [u32; 3] {
     [hsl(h, 0.78 * strength, 0.83), hsl(h, 0.55 * strength, 0.13), hsl(h, 0.42 * strength, 0.11)]
 }
 
+/// The two colours a cover is made of, for light: the one there is most of, then the most of another hue
+/// (the first again, if it is alone). As vivid as they are on the cover, and lifted only as far as
+/// light on a wallpaper needs. A grey cover gives white light.
+fn cover_light(px: &[u32]) -> [u32; 2] {
+    const BINS: usize = 24;
+    // Per hue: weight, hue, saturation, lightness, each times the weight.
+    let mut bin = [[0f32; 4]; BINS];
+    let mut total = 0.0;
+    for &c in px {
+        let (r, g, b) = ((c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+        let (hi, lo) = (maxf(r, maxf(g, b)), minf(r, minf(g, b)));
+        let chroma = hi - lo;
+        if chroma < 0.05 {
+            continue;
+        }
+        let h = if hi == r {
+            (g - b) / chroma + if g < b { 6.0 } else { 0.0 }
+        } else if hi == g {
+            (b - r) / chroma + 2.0
+        } else {
+            (r - g) / chroma + 4.0
+        } / 6.0;
+        let l = (hi + lo) * 0.5;
+        let s = chroma / maxf(1.0 - absf(2.0 * l - 1.0), 0.05);
+        // Skin and wood are on most covers and mean little: orange has to be vivid to count.
+        let dull = if h > 0.01 && h < 0.13 { smooth((s - 0.35) / 0.4) * 0.85 + 0.15 } else { 1.0 };
+        let w = chroma * chroma * dull;
+        let b = &mut bin[((h * BINS as f32) as usize).min(BINS - 1)];
+        for (sum, v) in b.iter_mut().zip([1.0, h, s, l]) {
+            *sum += w * v;
+        }
+        total += w;
+    }
+    let grey = 1.0 - smooth(total / maxf(px.len() as f32, 1.0) / 0.012);
+    let shine = |b: &[f32; 4]| {
+        let n = maxf(b[0], 1e-6);
+        let s = clampf(b[2] / n * 1.1, 0.0, 0.84) * (1.0 - grey); // light, not neon
+        hsl(b[1] / n, s, clampf(b[3] / n + 0.2, 0.64, 0.78) + 0.14 * grey)
+    };
+    // A hue lies across two bins as often as not.
+    let near = |i: usize| bin[i][0] + 0.5 * (bin[(i + 1) % BINS][0] + bin[(i + BINS - 1) % BINS][0]);
+    let mut one = 0;
+    for i in 1..BINS {
+        if near(i) > near(one) {
+            one = i;
+        }
+    }
+    let mut two = one;
+    for i in 0..BINS {
+        let away = (i + BINS - one) % BINS;
+        if away.min(BINS - away) >= 3 && near(i) > 0.08 * near(one) && (two == one || near(i) > near(two)) {
+            two = i;
+        }
+    }
+    [shine(&bin[one]), shine(&bin[two])]
+}
+
+/// Makes a cover (`w` wide) into glass for a line of text to be cut from: lifts it until even its
+/// darkest parts read as letters, each colour keeping its hue, and returns the first of the `rows`
+/// rows with the most going on in them. A face or a sleeve's lettering beats its plain margin.
+fn cover_glass(px: &mut [u32], w: usize, rows: usize) -> usize {
+    let h = if w == 0 { 0 } else { px.len() / w };
+    if h == 0 || rows >= h {
+        lift(px);
+        return 0;
+    }
+    let detail = |y: usize| -> u32 {
+        let row = &px[y * w..(y + 1) * w];
+        // Across a few pixels: shapes count, not noise.
+        row.iter().zip(row.iter().skip(4)).map(|(a, b)| (0..24).step_by(8).map(|s| (a >> s & 255).abs_diff(b >> s & 255)).sum::<u32>()).sum::<u32>() / w as u32
+    };
+    let mut sum: u32 = (0..rows).map(detail).sum();
+    let (mut best, mut most) = (0, 0f32);
+    for y in 0..=h - rows {
+        if y > 0 {
+            sum = sum + detail(y + rows - 1) - detail(y - 1);
+        }
+        // What a cover is about is rather in its middle than along its edge.
+        let off = absf((y + rows / 2) as f32 / h as f32 - 0.5);
+        let v = sum as f32 * (1.0 - 0.5 * off) + 0.001 * (1.0 - off);
+        if v > most {
+            (best, most) = (y, v);
+        }
+    }
+    lift(&mut px[best * w..(best + rows) * w]);
+    best
+}
+
+/// Spreads what light and dark there is over the bright half, so that any cover shines and still shows
+/// its shapes, a murky one as well as a pale one, and makes its colours a little more of what they are.
+fn lift(px: &mut [u32]) {
+    let rgb = |p: u32| [(p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32];
+    let luma = |c: &[f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let mut hist = [0usize; 256];
+    for &p in px.iter() {
+        hist[(luma(&rgb(p)) as usize).min(255)] += 1;
+    }
+    // The darkest and brightest few do not count.
+    let few = px.len() / 25;
+    let edge = |at: fn(usize) -> usize| {
+        let mut n = 0;
+        let i = (0..256).find(|&i| {
+            n += hist[at(i)];
+            n > few
+        });
+        at(i.unwrap_or(0)) as f32
+    };
+    let (lo, hi) = (edge(|i| i), edge(|i| 255 - i));
+    // A plain cover stays plain: its noise is not blown up into a pattern.
+    let span = maxf(hi - lo, 70.0);
+    let base = 236.0 - 104.0 * minf((hi - lo) / 70.0, 1.0);
+    for p in px {
+        let c = rgb(*p);
+        let l = luma(&c);
+        let goal = base + (236.0 - base) * clampf((l - lo) / span, 0.0, 1.0);
+        let gain = goal / maxf(l, 10.0);
+        let v = c.map(|v| clampf(goal + (v * gain - goal) * 1.25, 0.0, 255.0));
+        let rest = maxf(goal - luma(&v), 0.0); // what the colour cannot give, white does
+        let v = v.map(|v| minf(v + rest, 255.0) as u32);
+        *p = 0xFF00_0000 | v[0] << 16 | v[1] << 8 | v[2];
+    }
+}
+
+/// `int nativeCoverGlass(int[] argb, int w, int rows)`: see [`cover_glass`]; in place.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeCoverGlass(env: Env, _c: Obj, argb: Obj, w: i32, rows: i32) -> i32 {
+    let n = alen(env, argb);
+    let p: *mut u32 = pin(env, argb);
+    if p.is_null() {
+        return 0;
+    }
+    let y = cover_glass(core::slice::from_raw_parts_mut(p, n), w.max(0) as usize, rows.max(0) as usize);
+    unpin(env, argb, p);
+    y as i32
+}
+
+/// `void nativeCoverLight(int[] argb, int[] out)`: see [`cover_light`]. At most 1024 pixels count.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeCoverLight(env: Env, _c: Obj, argb: Obj, out: Obj) {
+    let mut px = [0u32; 1024];
+    let n = alen(env, argb).min(px.len());
+    get_region(env, argb, GET_INT_ARRAY_REGION, &mut px[..n]);
+    set_region(env, out, SET_INT_ARRAY_REGION, &cover_light(&px[..n]));
+}
+
 // ───────────────────────────── liquid edge ─────────────────────────────
 
 /// Points of the surface, evenly spaced along the outline from the middle of the top, clockwise.
@@ -692,6 +837,58 @@ mod tests {
         }
         let (r, g, b) = rgb(palette(&[0xFFE01010; 64])[0]);
         assert!(r > g && r > b);
+    }
+
+    #[test]
+    fn the_glass_shows_what_the_cover_is_about_and_stays_readable() {
+        let (w, h) = (60usize, 60usize);
+        // Black, but for a red and blue pattern around row 40.
+        let mut px: Vec<u32> = (0..w * h)
+            .map(|i| if (34..46).contains(&(i / w)) { if i % w / 6 % 2 == 0 { 0xFF901010 } else { 0xFF102090 } } else { 0xFF000000 })
+            .collect();
+        let y = cover_glass(&mut px, w, 10);
+        assert!((34..=36).contains(&y), "{y}");
+        let mut hues = [false; 2];
+        for p in &px[y * w..(y + 10) * w] {
+            let (r, g, b) = ((p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32);
+            assert!(0.299 * r + 0.587 * g + 0.114 * b > 112.0, "{p:x} is too dark to read");
+            hues[(b > r) as usize] = true;
+        }
+        assert_eq!(hues, [true; 2], "the colours are gone");
+        // Odd shapes: taller than the cover, nothing at all.
+        assert_eq!(cover_glass(&mut px, w, 500), 0);
+        assert_eq!(cover_glass(&mut [], 0, 5), 0);
+        assert_eq!(cover_glass(&mut [], 5, 5), 0);
+        assert!(cover_glass(&mut [0xFF000000; 100], 10, 4) <= 6);
+    }
+
+    #[test]
+    fn the_light_has_the_colours_of_the_cover() {
+        let rgb = |c: u32| [(c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32];
+        // A blue cover with a green corner on black: blue light turning green.
+        let mut px = [0xFF050505u32; 200];
+        px[..90].fill(0xFF1838C0);
+        px[90..130].fill(0xFF20A050);
+        let [a, b] = cover_light(&px).map(rgb);
+        assert!(a[2] > a[0] + 40 && a[2] > a[1] + 40, "{a:?}");
+        assert!(b[1] > b[0] + 40 && b[1] > b[2] + 20, "{b:?}");
+        // More skin than anything, but the dress is what one remembers.
+        let mut px = [0xFFC09880u32; 100];
+        px[..25].fill(0xFF7A20C0);
+        let [a, _] = cover_light(&px).map(rgb);
+        assert!(a[2] > a[1] + 40, "{a:?}");
+        // One colour stays one colour; none is white light; all of it bright enough to be light.
+        let [a, b] = cover_light(&[0xFF601010; 64]);
+        assert_eq!(a, b);
+        for px in [&[0xFF808080u32; 64][..], &[], &[0xFF000000; 9]] {
+            for c in cover_light(px).map(rgb) {
+                assert!(c[0] == c[1] && c[1] == c[2] && c[0] > 190, "{c:?}");
+            }
+        }
+        for hue in 0..36 {
+            let [a, _] = cover_light(&[hsl(hue as f32 / 36.0, 0.9, 0.2); 16]).map(rgb);
+            assert!(*a.iter().max().unwrap() > 200, "{hue}: {a:?}");
+        }
     }
 
     const D: f32 = 1.875;

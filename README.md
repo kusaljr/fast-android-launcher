@@ -10,7 +10,13 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 
 | Home Screen | Lock Screen (Depth Effect, Now Playing) | Control Center |
 | :---: | :---: | :---: |
-| <img src="preview_home.png" width="240" alt="Home Screen with the Nepali Calendar widget and dynamic Clock and Calendar icons" /> | <img src="preview_lock.png" width="240" alt="iOS 26 Adaptive Liquid Glass Lock Screen" /> | <img src="preview_cc.png" width="240" alt="Liquid Glass Control Center" /> |
+| <img src="preview_home.png" width="240" alt="Home Screen with the Nepali Calendar widget and dynamic Clock and Calendar icons" /> | <img src="preview_lock.png" width="240" alt="Lock Screen with the song as a line of light along the mountain ridge and its title filled with the album cover" /> | <img src="preview_cc.png" width="240" alt="Liquid Glass Control Center" /> |
+
+### Music on the Lock Screen
+
+| Drag the light to seek | Scroll up for notifications |
+| :---: | :---: |
+| <img src="screenshots/lock_music_seek.png" width="240" alt="Seeking: the light further along the ridge, the time in place of the artist" /> | <img src="screenshots/lock_music_notifications.png" width="240" alt="Notifications scrolled into view, with the music under a shorter clock" /> |
 
 ### Dynamic Island (Messages, Calls, Music & Timers)
 
@@ -56,7 +62,9 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Rust wallpaper depth effect:** Analyzes a subsampled copy of the current wallpaper off the UI thread (~1.5–5 ms), fits the clock height to the skyline/subject, adapts glass tint/rim/scrim, and caches only a few-KB `ALPHA_8` mask so foreground peaks cleanly overlap the clock base.
 - **Nepali + Gregorian date & bottom circular glass widgets:** Shows both calendars (`Tuesday, Dec 29 · १४ पुष`) above the clock and three circular Liquid Glass widgets above Flashlight & Camera (Battery + temperature, Next Alarm / Clock, Nepali date + month progress ring).
 - **Single-stack notifications & privacy:** Collapses resting notifications into one peeking stack and redacts sensitive/private content (messages, emails, OTPs, VoIP calls) while locked.
-- **Now Playing card:** Whatever is playing shows above the Flashlight and Camera buttons with its cover, the Island's wavy seek bar, and previous / pause / next, all usable without unlocking. Notifications and the clock make room for it. Swiped aside it stays away, with the music playing on, until playback is started again.
+- **Music in the wallpaper:** No card. The song travels as a line of light along the wallpaper's own ridge, in the two main colours of its album cover, and its title, cut from the clock's glass between Flashlight and Camera, fills with the cover itself as it plays. Slide the light or the title sideways to seek; previous / pause / next work without unlocking. Swiped aside it stays away, with the music playing on, until playback is started again.
+- **Rust ridge finder:** Of all lines across the picture, the one with the most contrast, calm above and grainy below, found once per wallpaper in about 3 ms. It is not tuned to any one picture, and one without a clear ridge simply gets no line. The glow is blurred only once; after that a frame moves a clip over a cached screen, and none is drawn that would look the same.
+- **Notifications wait below the music:** While something plays they stay out of sight until you scroll up, when the clock shortens and the music moves up under it. Scroll down to put them away; swipe up from the bottom edge to unlock.
 - **Private Mode** (Fast Launcher settings): every notification in the Dynamic Island, Notification Center, and Lock Screen shows only its app, never the sender or the text, even while unlocked.
 
 ### Liquid Glass Shade & Dynamic Island
@@ -79,7 +87,7 @@ ios-shell/
 ├── rust_core/src/          # no_std Rust JNI library (libiosshell.so)
 │   ├── sys.rs              # Closed-form springs, rubber-band, allocator helpers
 │   ├── home.rs             # Fuzzy app search, squircle geometry, blur, categories
-│   ├── lock.rs             # Adaptive clock vectors, wallpaper depth mask, card layout, BS calendar
+│   ├── lock.rs             # Adaptive clock vectors, wallpaper depth mask, ridge finder, card layout, BS calendar
 │   ├── sky.rs              # Sun and Moon positions, tithi, nakshatra, sun times, Nepali festivals
 │   ├── shade.rs            # Liquid Glass shade physics, edge mesh, HardwareBuffer frost
 │   ├── calls.rs            # VoIP notification parsing & locked call screen motion

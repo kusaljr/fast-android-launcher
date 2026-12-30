@@ -14,6 +14,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.RenderNode;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.media.session.MediaController;
@@ -119,16 +120,19 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
     private boolean mNcWasOpen;
     /** The deck is being pulled up rather than down; both open Notification Center. */
     private boolean mPullUp;
+    /** Over the top of the open list while music plays: scrolled up into view, it scrolls down out of it again. */
+    private boolean mPushDown;
 
-    // What is playing: a card between the notifications and the two buttons, 0 away .. 1 there
+    // What is playing: between the two buttons, under the clock in Notification Center. 0 away .. 1 there
     private final LockPlayer mPlayer;
     private final float[] mPlay = {0f, 0f};
     private float mPlayTarget;
     /** How far it is swiped aside, and where that ends: back at 0, or off the screen. */
     private final float[] mPlayX = {0f, 0f};
     private float mPlayXTarget, mPlayXBase;
-    private Bitmap mPlayerGlass;
     private float mPlayerHeight;
+    /** Where it is drawn, from where it rests. */
+    private float mPlayerDy;
 
     // Status bar
     private String mCarrier = "";
@@ -259,6 +263,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         setWillNotDraw(false);
         setClipChildren(false);
         mPlayer = new LockPlayer(context, this::playerChanged);
+        addView(mPlayer.light);
         addView(mPlayer);
         initPaints();
         updateTimeAndDate();
@@ -266,13 +271,15 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        int x = Math.round(mCardPadH), y = playerTop();
+        LockLight light = mPlayer.light;
+        light.layout(0, light.top(), r - l, light.top() + light.height());
+        int x = Math.round(mTorchRect.right), y = playerTop();
         mPlayer.layout(x, y, r - l - x, y + Math.round(mPlayerHeight));
     }
 
     /** Whole pixels, for the text. */
     private int playerTop() {
-        return Math.round(mCardBottomLimit - mPlayerHeight);
+        return Math.round(mTorchRect.centerY() - mPlayerHeight * 0.5f);
     }
 
     private void playerChanged(boolean now) {
@@ -291,9 +298,19 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         invalidate();
     }
 
-    /** The line the resting notifications stand on: with a player, on top of it. */
+    /** The line the resting notifications stand on: with a player, out of sight below the screen. */
     private float restBottom(float play) {
-        return mCardBottomLimit - (mPlayerHeight + mCardGap) * play;
+        return mCardBottomLimit + (mHeight - mCardBottomLimit + mCardHeight + 2f * dp(PEEK) + mCardGap) * play;
+    }
+
+    /** Notification Center's list begins below the clock, and below the player if there is one. */
+    private float listTop() {
+        return mListTop + (mPlayerHeight + dp(4f)) * mPlay[0];
+    }
+
+    /** The notifications wait below the screen, for an upward swipe that does not start at its very edge. */
+    private boolean raises() {
+        return mPlayTarget == 1f && mNcTarget == 0f && !mNotifs.isEmpty() && mDownY < mHeight - dp(44f);
     }
 
     private float dp(float v) {
@@ -412,6 +429,8 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         setFrost(look.frost);
         if (look == mLook && mClockShader != null) return;
         mLook = look;
+        mPlayer.light.look(look);
+        mPlayer.tint(glass(look.v, 1f));
         float[] v = look.v;
         mMaskTop = Math.round(v[LockWall.MASK_TOP] * mHeight);
         mMaskEnd = Math.round(v[LockWall.MASK_END] * mHeight);
@@ -692,7 +711,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
             mLayoutIn[g * 2 + 1] = mStacks.get(g).fan[0];
         }
         mListEnd = Core.nativeLayoutCards(mLayoutIn, mStacks.size(), mNc[0], mScroll[0],
-                restBottom(mPlay[0]), mListTop, mCardHeight, mCardGap, dp(PEEK), dp(30f), mLayout);
+                restBottom(mPlay[0]), listTop(), mCardHeight, mCardGap, dp(PEEK), dp(30f), mLayout);
     }
 
     private Stack stackOf(int card) {
@@ -775,13 +794,13 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
     void releaseResources() {
         stopAnimation();
         mPlayer.stop();
-        mPlayerGlass = null;
         if (mVelocity != null) {
             mVelocity.recycle();
             mVelocity = null;
         }
         mIcons.clear();
         mCardGlass = null;
+        mRestNode.discardDisplayList();
         mFrost = null;
         mFrostPaint.setShader(null);
         mNotifs.clear();
@@ -852,7 +871,6 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         mCardRect.set(0f, 0f, mWidth - 2f * mCardPadH, mCardHeight);
         mPlayerHeight = dp(LockPlayer.HEIGHT);
         mCardGlass = renderGlass(mCardHeight);
-        mPlayerGlass = null; // most nights nothing plays
         requestLayout();
         prepareText();
         buildClockPaints();
@@ -911,9 +929,28 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         return out;
     }
 
+    /**
+     * All of this at rest, as one texture. The light on the ridge moves in front of it on every frame, and
+     * the clock's outlines and the glass are far too much to rasterise again for that.
+     */
+    private final RenderNode mRestNode = new RenderNode("lock-rest");
+
     @Override
     protected void onDraw(Canvas canvas) {
         if (mWidth <= 0 || mHeight <= 0) return;
+        if (mAnimating || mGestureMode != MODE_NONE || mPlayTarget == 0f || !canvas.isHardwareAccelerated()) {
+            if (mRestNode.hasDisplayList()) mRestNode.discardDisplayList();
+            drawAll(canvas);
+            return;
+        }
+        mRestNode.setPosition(0, 0, mWidth, mHeight);
+        mRestNode.setUseCompositingLayer(true, null);
+        drawAll(mRestNode.beginRecording(mWidth, mHeight));
+        mRestNode.endRecording();
+        canvas.drawRenderNode(mRestNode);
+    }
+
+    private void drawAll(Canvas canvas) {
 
         float dragProgress = mHeight > 0 ? Math.max(0f, Math.min(1f, mUnlockSpring[0] / (mHeight * 0.42f))) : 0f;
         Core.nativeSwipeChoreography(dragProgress, mChoreography);
@@ -946,7 +983,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         canvas.restoreToCount(heroSave);
         drawClock(canvas, heroY, contentScale, contentAlpha, nc);
 
-        drawPlayer(canvas, dragOffsetY * (0.72f + cardParallax), contentAlpha, nc);
+        placePlayer(dragOffsetY * (0.72f + cardParallax), contentAlpha, nc);
 
         // 3. Live Stacked Liquid Glass Notification Cards
         if (!mNotifs.isEmpty()) {
@@ -956,7 +993,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
             canvas.restoreToCount(cardsSave);
         } else if (nc > 0.02f) {
             mHintPaint.setAlpha(Math.round(190f * nc));
-            canvas.drawText("No Notifications", mWidth * 0.5f, mListTop + dp(40f) * nc, mHintPaint);
+            canvas.drawText("No Notifications", mWidth * 0.5f, listTop() + dp(40f) * nc, mHintPaint);
         }
 
         // 4. The bottom Flashlight & Camera Circular Liquid Glass Buttons
@@ -966,7 +1003,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         drawCameraButton(canvas, controlsAlpha);
 
         // Subtle swipe hint when resting with few notifications
-        if (dragProgress < 0.08f && nc == 0f && mNotifs.isEmpty()) {
+        if (dragProgress < 0.08f && nc == 0f && mNotifs.isEmpty() && mPlay[0] < 0.5f) {
             mHintPaint.setAlpha(Math.round(165f * controlsAlpha));
             canvas.drawText("Swipe up to unlock", mWidth * 0.5f, mHomeBarY - dp(16f), mHintPaint);
         }
@@ -1188,33 +1225,24 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
         }
     }
 
-    /** The player's glass, and the player onto it. Notification Center needs the room: it goes down and out. */
-    private void drawPlayer(Canvas canvas, float dy, float alpha, float nc) {
-        float p = mPlay[0], a = alpha * Math.max(0f, Math.min(1f, p)) * Math.max(0f, 1f - 2.5f * nc);
-        // Swiped away it leaves sideways only, while the notifications already come down into its place.
-        float aside = Math.round(mPlayX[0]), in = mPlayXTarget != 0f ? 1f : p, scale = 0.94f + 0.06f * in;
-        if (mPlayXTarget != 0f) a = alpha * Math.max(0f, 1f - 2.5f * nc);
-        a *= Math.max(0f, 1f - 0.9f * Math.abs(aside) / mWidth);
-        if (Math.abs(aside) >= mWidth) a = 0f;
-        dy = Math.round(dy + (1f - in) * dp(36f) + mNc[0] * dp(120f));
-        mPlayer.place(aside, dy, scale, a);
-        if (a <= 0.01f) return;
-        if (mPlayerGlass == null) mPlayerGlass = renderGlass(mPlayerHeight);
-        float cx = mWidth * 0.5f + aside, top = playerTop() + dy, half = mCardRect.width() * 0.5f, cut = mPlayerHeight * 0.5f * (1f - scale);
-        mTmpRect.set(cx - half * scale, top + cut, cx + half * scale, top + mPlayerHeight - cut);
-        drawFrost(canvas, mCardRadius * scale, a);
-        int save = canvas.save();
-        canvas.translate(cx - half, top);
-        canvas.scale(scale, scale, half, mPlayerHeight * 0.5f);
-        mBitmapPaint.setAlpha(Math.round(255f * a));
-        canvas.drawBitmap(mPlayerGlass, -mGlassPad, -mGlassPad, mBitmapPaint);
-        canvas.restoreToCount(save);
+    /** The player goes where Notification Center puts it: from between the buttons to right under the clock. */
+    private void placePlayer(float dy, float alpha, float nc) {
+        float p = mPlay[0], in = mPlayXTarget != 0f ? 1f : p;
+        float a = alpha * (mPlayXTarget != 0f ? 1f : Math.max(0f, Math.min(1f, p)));
+        mPlayer.light.show(a * Math.max(0f, 1f - 2.5f * nc) * Math.max(0f, 1f - 2f * Math.abs(mPlayX[0]) / mWidth));
+        // Swiped away it leaves sideways only; there is a button on either side, so it is soon gone.
+        float aside = Math.round(mPlayX[0]);
+        a *= Math.max(0f, 1f - 2.2f * Math.abs(aside) / mWidth);
+        float up = mClockCompact + dp(12f) - playerTop() - mScroll[0];
+        mPlayerDy = Math.round(dy + (1f - in) * dp(24f) + up * mNc[0]);
+        mPlayer.place(aside, mPlayerDy, 0.94f + 0.06f * in, a);
     }
 
     private int playerAt(float x, float y) {
-        y -= playerTop();
-        if (mPlayTarget == 0f || mPlay[0] < 0.6f || x < mCardPadH || x > mWidth - mCardPadH || y < 0f || y > mPlayerHeight) return LockPlayer.NONE;
-        return mPlayer.press(x - mPlayer.getLeft(), y);
+        x -= mPlayer.getLeft();
+        y -= playerTop() + mPlayerDy;
+        if (mPlayTarget == 0f || mPlay[0] < 0.6f || x < 0f || x > mPlayer.getWidth() || y < 0f || y > mPlayerHeight) return LockPlayer.NONE;
+        return mPlayer.press(x, y);
     }
 
     /** The wallpaper seen through a card, in view coordinates so that it stays put while the card moves. */
@@ -1427,6 +1455,14 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
                     startAnimation();
                     return true;
                 }
+                if (playerAt(x, y) != LockPlayer.NONE) {
+                    mGestureMode = MODE_PLAYER;
+                    return true;
+                }
+                if (!mNcWasOpen && mPlay[0] > 0.6f && mPlayTarget == 1f && mPlayer.grab(x, y)) {
+                    mGestureMode = MODE_PLAYER;
+                    return true;
+                }
                 int hitCard = findCardAt(x, y);
                 if (hitCard >= 0) {
                     mGestureMode = MODE_CARD;
@@ -1435,10 +1471,6 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
                 }
                 if (mNcWasOpen) {
                     beginNc(y);
-                    return true;
-                }
-                if (playerAt(x, y) != LockPlayer.NONE) {
-                    mGestureMode = MODE_PLAYER;
                     return true;
                 }
                 mGestureMode = MODE_SWIPE_UNLOCK;
@@ -1486,12 +1518,16 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
                 }
                 if (mGestureMode == MODE_PLAYER) {
                     if (mPlayer.seeking()) {
-                        mPlayer.drag(x - mPlayer.getLeft());
+                        mPlayer.drag(dxTotal);
                         return true;
                     }
                     if (Math.hypot(dxTotal, dyTotal) <= mTouchSlop) return true;
+                    boolean up = Math.abs(dyTotal) > Math.abs(dxTotal);
+                    if (!up && mPlayer.scrub()) return true;
                     mPlayer.release(false); // not a tap: a swipe like any other
-                    if (Math.abs(dyTotal) > Math.abs(dxTotal)) {
+                    if (up && mNcWasOpen) {
+                        beginNc(y);
+                    } else if (up) {
                         mGestureMode = MODE_SWIPE_UNLOCK;
                     } else {
                         mGestureMode = MODE_PLAYER_SWIPE;
@@ -1503,6 +1539,11 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
                     mPlayX[1] = 0f;
                     invalidate();
                     return true;
+                }
+                if (mGestureMode == MODE_SWIPE_UNLOCK && dyTotal < 0f && mUnlockSpring[0] < 1f && raises()) {
+                    if (dyTotal > -mTouchSlop) return true;
+                    beginNc(y);
+                    mPullUp = true;
                 }
                 if (mGestureMode == MODE_SWIPE_UNLOCK && dyTotal > mTouchSlop && mUnlockSpring[0] < 1f) {
                     beginNc(y);
@@ -1655,18 +1696,25 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
 
     private void beginNc(float y) {
         mGestureMode = MODE_NC;
-        mPullUp = false;
+        mPullUp = mPushDown = false;
         mDragY0 = y;
         mScrollBase = mScroll[0];
         mNc[1] = 0f;
         mScroll[1] = 0f;
     }
 
-    /** Closed: pulling unfolds the deck. Open: drags scroll, and dragging up past the end folds it. */
+    /** Closed: pulling unfolds the deck. Open: drags scroll, and dragging up past the end folds it; or down, with music. */
     private void dragNc(float dy) {
         if (mNcWasOpen) {
             float max = maxScroll();
             float at = mScrollBase - dy;
+            mPushDown = at < 0f && mPlayTarget == 1f;
+            if (mPushDown) {
+                mScroll[0] = 0f;
+                mNc[0] = Math.max(0f, 1f + at / (mHeight * 0.38f));
+                invalidate();
+                return;
+            }
             mScroll[0] = at < 0f ? -Core.nativeRubber(-at, dp(110f)) : Math.min(at, max);
             mNc[0] = at > max ? Math.max(0f, 1f - (at - max) / (mHeight * 0.45f)) : 1f;
         } else {
@@ -1678,7 +1726,7 @@ final class LockScreenView extends ViewGroup implements Choreographer.FrameCallb
 
     private void releaseNc(boolean cancelled, float vy) {
         boolean open;
-        if (mPullUp) vy = -vy;
+        if (mPullUp || mPushDown) vy = -vy;
         if (cancelled) open = mNcWasOpen;
         else if (mNcWasOpen) open = mNc[0] > 0.99f || (mNc[0] > 0.75f && vy > -900f);
         else open = (mNc[0] > 0.28f && vy > -600f) || vy > 900f;

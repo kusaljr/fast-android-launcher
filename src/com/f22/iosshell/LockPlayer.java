@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Shader;
@@ -21,11 +22,14 @@ import android.view.Choreographer;
 import android.view.View;
 
 /**
- * What is playing, on the Lock Screen: cover, title, the Island's wavy seek bar and the three buttons.
- * {@link LockScreenView} draws the glass under it, moves it and hands it touches.
+ * What is playing, on the Lock Screen: between the two round buttons, the title in the clock's glass, through
+ * which the cover shows as far as the song has got, over the artist and the three buttons. No card: it lies on the
+ * wallpaper. {@link LockScreenView} moves it and hands it touches; {@link LockLight} is the same progress
+ * on the wallpaper's ridge.
  *
- * A view of its own, because the wave moves on every frame: only this is recorded again then, not the
- * clock and the notifications. It listens and moves only while the Lock Screen can be seen.
+ * Views of their own, because they change while the clock and the notifications do not: only the light is
+ * recorded again on every frame, the title only once its light has moved. Both listen and move only while
+ * the Lock Screen can be seen.
  */
 final class LockPlayer extends View implements Choreographer.FrameCallback {
     interface Host {
@@ -33,21 +37,23 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
         void playerChanged(boolean now);
     }
 
-    static final float HEIGHT = 158; // dp
-    static final int NONE = 0, BODY = 1, PREV = 2, PLAY = 3, NEXT = 4, SEEK = 5;
+    static final float HEIGHT = 84; // dp
+    static final int NONE = 0, BODY = 1, PREV = 2, PLAY = 3, NEXT = 4, TITLE = 5, LIGHT = 6;
     /** A paused track stays this long, as someone may well want to go on with it. */
     private static final long LINGER_MS = 10 * 60_000;
-    private static final int WHITE = 0xFFFFFFFF, SOFT = 0xB8FFFFFF;
+    private static final long BREATH_MS = 28;
+    private static final int WHITE = 0xFFFFFFFF, SOFT = 0xDEFFFFFF, SHADE = 0x52000000;
+    /** dp: the title's size when there is room and when there is none, its baseline, the artist's, the buttons. */
+    private static final float BIG = 34, SMALL = 18, TITLE_Y = 26, BY_Y = 43, KEYS_Y = 66, KEY_GAP = 56;
 
     private final Host host;
     private final float d;
     private final Handler main;
     private final Glass glass;
-    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final TextPaint name = new TextPaint(Paint.ANTI_ALIAS_FLAG), by = new TextPaint(Paint.ANTI_ALIAS_FLAG),
-            time = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Squiggle wave = new Squiggle();
-    private final float[] bars = new float[5];
+    private final TextPaint name = new TextPaint(Paint.ANTI_ALIAS_FLAG), cover = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG), edge = new TextPaint(Paint.ANTI_ALIAS_FLAG),
+            by = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    final LockLight light;
 
     // the session
     private final MediaSessionManager msm;
@@ -57,26 +63,32 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
     private int state;
     private String title = "", artist = "";
     private long duration, basePos, baseTime;
-    private float speed, seed;
+    private float speed;
     private int artGen;
-    /** Whose cover it is: kept while the screen is off, so that it is there at once when it comes on. */
-    private String artOf = "";
-    private Art art = new Art();
-    private final Paint cover = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private Shader coverShader;
-    private float fade = 1;
+    /** The colours now, those before them and those they turn into; `turn` 0..1 is how far they have. */
+    private final int[] ink = {0xFFECECEC, 0xFFECECEC}, was = ink.clone(), will = ink.clone();
+    private float turn = 1;
+    private int tint = 0xFFE6F0FF;
 
     // the drawing
     private CharSequence titleCut = "", artistCut = "";
-    private String past = "", left = "";
+    private float titleL, titleW;
+    /** Lit glass, then clear glass, with the light's edge at x = 0. */
+    private LinearGradient fill;
+    private final Matrix shift = new Matrix();
+    private float drawnAt = -1;
+    private String times = "";
     private long shownSec = -1;
-    private float seekL, seekR;
-    private double clock;
-    private float energy;
-    private boolean framing, hidden;
+    private float clock, energy;
+    /** `calm`: nothing but the slow breathing of the light, for which a third of the frames is plenty. */
+    private boolean framing, hidden, calm;
     private long last;
     private int pressed;
-    private float seek = -1;
+    /** Where the finger has taken the song, 0..1, or -1; and where it was when the finger took it. */
+    private float seek = -1, seekFrom;
+    /** Where the light is, and its speed: it glides to wherever the song is, and never jumps. */
+    private final float[] glide = {0, 0};
+    private boolean gliding;
 
     LockPlayer(Context c, Host host) {
         super(c);
@@ -87,10 +99,36 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
         glass = new Glass(d);
         msm = c.getSystemService(MediaSessionManager.class);
         listener = new ComponentName(c, ShellNotifications.class);
-        style(name, U.semi, 16, WHITE);
-        style(by, U.regular, 14, SOFT);
-        style(time, U.medium, 11.5f, SOFT);
-        time.setFontFeatureSettings("tnum"); // or the bar between them would twitch every second
+        android.graphics.Typeface tall = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD);
+        style(name, tall, BIG, WHITE);
+        style(cover, tall, BIG, WHITE);
+        style(edge, tall, BIG, WHITE);
+        edge.setStyle(Paint.Style.STROKE);
+        edge.setStrokeJoin(Paint.Join.ROUND);
+        style(by, U.medium, 12.5f, SOFT);
+        by.setTextAlign(Paint.Align.CENTER);
+        by.setFontFeatureSettings("tnum");
+        light = new LockLight(c);
+        paints();
+    }
+
+    /** The clock's glass, so that the title is cut from the same. */
+    void tint(int rgb) {
+        tint = rgb;
+        paints();
+    }
+
+    private void paints() {
+        int clear = 0x80000000 | tint & 0xFFFFFF;
+        fill = new LinearGradient(-5 * d, 0, 5 * d, 0, LockLight.mix(ink[0], WHITE, 0.25f), clear, Shader.TileMode.CLAMP);
+        name.setShader(fill);
+        light.ink(ink[0], ink[1]);
+        redraw();
+    }
+
+    private void redraw() {
+        drawnAt = -1;
+        invalidate();
     }
 
     private void style(TextPaint t, android.graphics.Typeface f, float size, int color) {
@@ -225,39 +263,32 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
         title = t;
         artist = str(m, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
         duration = m.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        seed = Squiggle.seed(title);
         shownSec = -1;
         cut();
         loadArt();
     }
 
+    /** The song's colour, from its cover. Until it is there the last one stays: better than a flash of grey. */
     private void loadArt() {
         final MediaController c = mc;
-        final String of = c.getPackageName() + '\n' + title + '\n' + artist;
         final int gen = ++artGen;
-        if (!of.equals(artOf)) { // the wrong cover is worse than none
-            artOf = of;
-            art = new Art();
-            coverShader = null;
-        }
-        final int px = Math.round(52 * d);
+        final int w = (int) Math.ceil(titleW), h = Math.round(name.getTextSize() * 1.2f);
+        cover.setShader(null);
         new Thread(() -> {
-            Art a = Art.load(getContext(), c, px, px, 0, 0);
+            Art a = Art.load(getContext(), c, 24, 24, 0, 0);
+            Bitmap b = Art.glass(c, w, h);
             main.post(() -> {
                 if (gen != artGen) return;
-                boolean fresh = coverShader == null;
-                art = a;
-                Bitmap b = a.thumb != null ? a.thumb : a.icon;
-                coverShader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                if (coverShader != null) {
-                    Matrix m = new Matrix();
-                    m.setTranslate(14 * d, 14 * d);
-                    coverShader.setLocalMatrix(m);
+                if (b != null) {
+                    BitmapShader s = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    shift.setTranslate(titleL, TITLE_Y * d - 0.95f * name.getTextSize());
+                    s.setLocalMatrix(shift);
+                    cover.setShader(s);
                 }
-                cover.setShader(coverShader);
-                if (fresh) fade = 0;
+                System.arraycopy(ink, 0, was, 0, 2);
+                System.arraycopy(a.light, 0, will, 0, 2);
+                turn = 0;
                 frames();
-                invalidate();
             });
         }, "lock-art").start();
     }
@@ -324,7 +355,8 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
             main.postDelayed(recheck, 700);
         }
         frames();
-        invalidate();
+        advance();
+        redraw();
     }
 
     private long position() {
@@ -335,34 +367,44 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
 
     // ───────────────────────── touch, from LockScreenView, in our own pixels ─────────────────────────
 
-    int find(float x, float y) {
-        float cx = getWidth() / 2f;
-        if (Math.abs(y - 128 * d) < 26 * d) {
-            for (int i = PREV; i <= NEXT; i++) if (Math.abs(x - cx - (i - PLAY) * 84 * d) < 38 * d) return i;
-        }
-        return duration > 0 && Math.abs(y - 90 * d) < 15 * d && x > seekL - 12 * d && x < seekR + 12 * d ? SEEK : BODY;
-    }
-
     int press(float x, float y) {
-        pressed = find(x, y);
-        if (pressed == SEEK) drag(x);
+        pressed = y < 48 * d ? TITLE : BODY;
+        for (int i = PREV; i <= NEXT; i++) {
+            if (Math.abs(y - KEYS_Y * d) < 21 * d && Math.abs(x - getWidth() / 2f - (i - PLAY) * KEY_GAP * d) < 28 * d) pressed = i;
+        }
         invalidate();
         return pressed;
     }
 
+    /** A finger on the light itself, in LockScreenView's pixels. */
+    boolean grab(float x, float y) {
+        if (duration <= 0 || !light.near(x, y)) return false;
+        pressed = LIGHT;
+        return true;
+    }
+
     boolean seeking() {
-        return pressed == SEEK;
+        return seek >= 0;
+    }
+
+    /** The finger moves sideways. On the title that takes the song along; false if it means something else. */
+    boolean scrub() {
+        if (pressed != TITLE && pressed != LIGHT || duration <= 0) return false;
+        seek = seekFrom = at();
+        return true;
     }
 
     boolean onBody() {
-        return pressed == BODY;
+        return seek < 0 && (pressed == BODY || pressed == TITLE);
     }
 
-    void drag(float x) {
-        seek = U.clamp((x - seekL) / Math.max(1, seekR - seekL), 0, 1);
+    /** dx: how far the finger has gone. The whole song is the screen's width, so the light stays under it. */
+    void drag(float dx) {
+        seek = U.clamp(seekFrom + dx / Math.max(1, light.getWidth()), 0, 1);
         shownSec = -1;
         frames();
-        invalidate();
+        advance();
+        redraw();
     }
 
     /** The finger is gone; `ok`: it meant what it pressed. */
@@ -376,7 +418,7 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
                 else if (id == NEXT) t.skipToNext();
                 else if (id == PLAY && playing()) t.pause();
                 else if (id == PLAY) t.play();
-                else if (id == SEEK && seek >= 0) {
+                else if ((id == TITLE || id == LIGHT) && seek >= 0) {
                     basePos = (long) (seek * duration); // stay there until the player reports back
                     baseTime = SystemClock.elapsedRealtime();
                     t.seekTo(basePos);
@@ -387,12 +429,13 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
         seek = -1;
         shownSec = -1;
         frames();
-        invalidate();
+        advance();
+        redraw();
     }
 
     // ───────────────────────── drawing ─────────────────────────
 
-    /** Where LockScreenView wants it this frame. Out of sight, the wave stands still. */
+    /** Where LockScreenView wants it this frame. Out of sight, all stands still. */
     void place(float x, float y, float scale, float alpha) {
         boolean gone = alpha <= 0.01f;
         setTranslationX(x);
@@ -410,7 +453,11 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
     }
 
     private void frames() {
-        if (framing || hidden || !listening || energy == 0 && goal() == 0 && fade == 1) return;
+        if (framing && calm && !hidden) { // do not wait for the next breath
+            Choreographer.getInstance().removeFrameCallback(this);
+            framing = calm = false;
+        }
+        if (framing || hidden || !listening || energy == 0 && goal() == 0 && !gliding && turn == 1) return;
         framing = true;
         last = 0;
         Choreographer.getInstance().postFrameCallback(this);
@@ -420,30 +467,75 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
     public void doFrame(long now) {
         framing = false;
         if (hidden || !listening) return;
-        float dt = last == 0 ? 1 / 90f : Math.min((now - last) * 1e-9f, 1 / 30f);
+        float gone = last == 0 ? 1 / 90f : (now - last) * 1e-9f, dt = Math.min(gone, 1 / 30f);
         last = now;
         float goal = goal();
         energy += (goal - energy) * (1 - (float) Math.exp(-7 * dt));
         if (Math.abs(goal - energy) < 0.004f) energy = goal;
-        clock = energy > 0 ? clock + dt : 0;
-        fade = Math.min(1, fade + dt / 0.25f);
-        invalidate();
-        if (energy > 0 || goal > 0 || fade < 1) {
-            framing = true;
-            Choreographer.getInstance().postFrameCallback(this);
+        clock = energy > 0 ? (clock + Math.min(gone, 0.1f)) % Core.LIGHT_LOOP : 0;
+        if (turn < 1) {
+            turn = Math.min(1, turn + dt / 0.6f);
+            for (int i = 0; i < 2; i++) ink[i] = LockLight.mix(was[i], will[i], turn);
+            paints();
         }
+        float to = at();
+        // Under a finger it follows at once; let go, or on to the next song, it takes its time.
+        if (gliding) Core.lockSpring(glide, to, seek >= 0 ? 1600 : 170, seek >= 0 ? 80 : 26, dt);
+        if (Math.abs(glide[0] - to) < 0.0006f && Math.abs(glide[1]) < 0.02f) settle(to);
+        advance();
+        if (energy > 0 || goal > 0 || gliding || turn < 1) {
+            framing = true;
+            boolean moves = gliding || turn < 1 || energy != goal || seek >= 0;
+            calm = !moves;
+            if (moves) Choreographer.getInstance().postFrameCallback(this);
+            else Choreographer.getInstance().postFrameCallbackDelayed(this, BREATH_MS);
+        }
+    }
+
+    private void settle(float at) {
+        glide[0] = at;
+        glide[1] = 0;
+        gliding = false;
+    }
+
+    /** How much of the song is over, 0..1. Without a length (radio) all of it is lit. */
+    private float at() {
+        return seek >= 0 ? seek : duration > 0 ? position() / (float) duration : 1;
+    }
+
+    /** The light moves on every frame; the title only once it would look any different. */
+    private void advance() {
+        float to = at();
+        if (!gliding && Math.abs(to - glide[0]) > 0.004f) {
+            gliding = listening && !waking && !hidden;
+            if (gliding) frames();
+        }
+        if (!gliding) settle(to);
+        float at = U.clamp(glide[0], 0, 1);
+        light.move(at, clock, energy);
+        if (Math.abs(at - drawnAt) * titleW >= 0.5f) invalidate();
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         cut();
+        if (w != ow && mc != null && !title.isEmpty()) loadArt(); // cut to the title's size
     }
 
+    /** A long title is set smaller, and only then cut. */
     private void cut() {
-        float w = getWidth() - (78 + 56) * d;
+        float w = getWidth() - 8 * d;
         if (w <= 0) return;
+        name.setTextSize(BIG * d);
+        float full = name.measureText(title);
+        if (full > w) name.setTextSize(Math.max(SMALL, BIG * w / full) * d);
         titleCut = TextUtils.ellipsize(title, name, w, TextUtils.TruncateAt.END);
+        titleW = name.measureText(titleCut, 0, titleCut.length());
+        titleL = (getWidth() - titleW) / 2;
+        edge.setTextSize(name.getTextSize());
+        cover.setTextSize(name.getTextSize());
         artistCut = TextUtils.ellipsize(artist, by, w, TextUtils.TruncateAt.END);
+        redraw();
     }
 
     /** 1:05, not 01:05. */
@@ -454,61 +546,55 @@ final class LockPlayer extends View implements Choreographer.FrameCallback {
 
     @Override
     public boolean hasOverlappingRendering() {
-        return false; // text, bar and buttons side by side: fading needs no layer
+        return false; // text over buttons: fading needs no layer
     }
 
     @Override
     protected void onDraw(Canvas c) {
-        float w = getWidth(), cx = w / 2;
+        float cx = getWidth() / 2f, at = drawnAt = U.clamp(glide[0], 0, 1), y = TITLE_Y * d;
 
-        p.setColor(0x24FFFFFF);
-        if (coverShader == null || fade < 1) c.drawRoundRect(14 * d, 14 * d, 66 * d, 66 * d, 11 * d, 11 * d, p);
-        if (coverShader != null) {
-            cover.setAlpha(Math.round(255 * fade));
-            c.drawRoundRect(14 * d, 14 * d, 66 * d, 66 * d, 11 * d, 11 * d, cover);
+        boolean covered = cover.getShader() != null && turn == 1; // then the plain light keeps under the cover
+        shift.setTranslate(titleL + titleW * at + (covered ? -5 : (at * 2 - 1) * 5) * d, 0); // clear at 0, lit at 1, edge and all
+        fill.setLocalMatrix(shift);
+        edge.setStrokeWidth(2.6f * d);
+        edge.setColor(0x57000000);
+        c.drawText(titleCut, 0, titleCut.length(), titleL, y + 0.6f * d, edge);
+        c.drawText(titleCut, 0, titleCut.length(), titleL, y, name);
+        if (cover.getShader() != null) { // over the plain light, which it fades in from
+            cover.setAlpha(Math.round(255 * turn));
+            c.save();
+            c.clipRect(titleL - 2 * d, 0, titleL + titleW * at, 36 * d);
+            c.drawText(titleCut, 0, titleCut.length(), titleL, y, cover);
+            c.restore();
         }
-        c.drawText(titleCut, 0, titleCut.length(), 78 * d, (artistCut.length() == 0 ? 45.5f : 36) * d, name);
-        c.drawText(artistCut, 0, artistCut.length(), 78 * d, 56 * d, by);
+        edge.setStrokeWidth(0.7f * d);
+        edge.setColor(0x40FFFFFF);
+        c.drawText(titleCut, 0, titleCut.length(), titleL, y, edge);
 
-        Core.nativeBars((float) clock, energy, bars);
-        float bw = 2.6f * d, x = w - 18 * d - bars.length * bw - (bars.length - 1) * 2.3f * d;
-        p.setColor(art.colors[0]);
-        for (float v : bars) {
-            float h = Math.max(bw, v * 18 * d) / 2;
-            c.drawRoundRect(x, 40 * d - h, x + bw, 40 * d + h, bw / 2, bw / 2, p);
-            x += bw + 2.3f * d;
-        }
-
-        float y = 90 * d, at = 0, side = 16 * d;
-        if (duration > 0) {
-            long pos = seek >= 0 ? (long) (seek * duration) : position();
-            at = pos / (float) duration;
-            if (pos / 1000 != shownSec) {
-                shownSec = pos / 1000;
-                past = clock(shownSec);
-                left = "-" + clock(duration / 1000 - shownSec);
-                float room = side + Math.max(time.measureText(past), time.measureText(left)) + 10 * d;
-                seekL = room;
-                seekR = w - room;
+        CharSequence under = artistCut;
+        if (seek >= 0) {
+            long sec = (long) (seek * duration) / 1000;
+            if (sec != shownSec) {
+                shownSec = sec;
+                times = clock(sec) + " / " + clock(duration / 1000);
             }
-            c.drawText(past, side, y + 4.2f * d, time);
-            c.drawText(left, w - side - time.measureText(left), y + 4.2f * d, time);
-        } else {
-            seekL = side;
-            seekR = w - side;
+            under = times;
         }
-        wave.draw(c, p, seekL, seekL + (seekR - seekL) * at, seekR, y, energy, clock, seed, seek >= 0,
-                art.colors[0], 0x4DFFFFFF, d);
+        by.setColor(SHADE);
+        c.drawText(under, 0, under.length(), cx, (BY_Y + 0.9f) * d, by);
+        by.setColor(seek >= 0 ? WHITE : SOFT);
+        c.drawText(under, 0, under.length(), cx, BY_Y * d, by);
 
         for (int i = PREV; i <= NEXT; i++) {
-            float bx = cx + (i - PLAY) * 84 * d, s = i == PLAY ? 34 * d : 30 * d;
+            float bx = cx + (i - PLAY) * KEY_GAP * d, s = i == PLAY ? 30 * d : 26 * d, ky = KEYS_Y * d;
             if (pressed == i) {
                 p.setColor(0x24FFFFFF);
-                c.drawCircle(bx, 128 * d, 25 * d, p);
+                c.drawCircle(bx, ky, 19 * d, p);
                 s *= 0.9f;
             }
-            glass.icon(c, i == PREV ? Glass.I_PREV : i == NEXT ? Glass.I_NEXT : playing() ? Glass.I_PAUSE : Glass.I_PLAY,
-                    bx, 128 * d, s, WHITE, 1);
+            int icon = i == PREV ? Glass.I_PREV : i == NEXT ? Glass.I_NEXT : playing() ? Glass.I_PAUSE : Glass.I_PLAY;
+            glass.icon(c, icon, bx, ky + 1.2f * d, s, 0xFF000000, 0.3f);
+            glass.icon(c, icon, bx, ky, s, WHITE, 1);
         }
     }
 }

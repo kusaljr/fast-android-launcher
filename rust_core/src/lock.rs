@@ -431,6 +431,143 @@ fn analyze(px: &[u32], soft: &[u32], w: usize, h: usize, top: f32, left: usize, 
     s
 }
 
+/// Rows a ridge may be looked for in; a taller picture has none.
+const RIDGE_ROWS: usize = 1280;
+/// How steeply it may run: rows per column.
+const RIDGE_STEEP: usize = 4;
+/// Rows of land that must look like land.
+const RIDGE_BODY: usize = 9;
+
+/// The line where the land meets the sky, for the song to travel along: of all lines from the left
+/// edge to the right one, the one with the most contrast across it, smooth above and grainy below.
+///
+/// This is not `analyze`'s edge: that is wherever the sky first gives way, clouds included, and
+/// never lower than the clock. Grain is what tells rock from cloud, however dark the rock. `from` is
+/// where to start looking. Leaves the row of each column in `out`; false if the picture has no such
+/// line. `back` is working memory, one word per pixel.
+fn ridge(px: &[u32], soft: &[u32], w: usize, h: usize, from: usize, back: &mut [u32], out: &mut [f32]) -> bool {
+    let (y0, y1) = (from.max(RIDGE_BODY + 1), (h as f32 * 0.68) as usize);
+    if y1 <= y0 + 16 || y1 - y0 > RIDGE_ROWS || w > MAX_W || out.len() < w {
+        return false;
+    }
+    let rows = y1 - y0;
+    let l = |x: usize, y: usize| luma(&rgb(px[y * w + x]));
+    // Relative to the brightness there, as the eye sees it: a night's rock is as grainy as a day's.
+    let grain = |x: usize, y: usize| {
+        let here = l(x, y);
+        let d = absf(here - l(x.max(1) - 1, y)) + absf(here - l(x, y - 1));
+        minf(d / (5.0 + 0.12 * luma(&rgb(soft[y * w + x]))), 3.0) / 7.0
+    };
+    // Per row of the band, with RIDGE_BODY more on either side: grain around the column, and its sum.
+    const PAD: usize = RIDGE_ROWS + 2 * RIDGE_BODY + 2;
+    let (mut rough, mut sum) = ([0f32; PAD], [0f32; PAD]);
+    let base = y0 - RIDGE_BODY;
+    let band = rows + 2 * RIDGE_BODY + 1;
+    let (mut best, mut next) = ([0f32; RIDGE_ROWS], [0f32; RIDGE_ROWS]);
+    for x in 0..w {
+        let col = |c: i32| c.clamp(0, w as i32 - 1) as usize;
+        for i in 0..band {
+            let y = base + i;
+            if x == 0 {
+                rough[i] = (-3..=3).map(|c| grain(col(c), y)).sum();
+            } else {
+                rough[i] += grain(col(x as i32 + 3), y) - grain(col(x as i32 - 4), y);
+            }
+            sum[i + 1] = sum[i] + rough[i];
+        }
+        let mut seen = 0f32; // grain above: past the ridge it is no longer sky
+        for r in 0..rows {
+            let (y, i) = (y0 + r, r + RIDGE_BODY);
+            let mean = |a: usize| {
+                let (p, q, t) = (rgb(soft[a * w + x]), rgb(soft[(a + 1) * w + x]), rgb(soft[(a + 2) * w + x]));
+                [(p[0] + q[0] + t[0]) / 3.0, (p[1] + q[1] + t[1]) / 3.0, (p[2] + q[2] + t[2]) / 3.0]
+            };
+            let (above, below) = (mean(y - 3), mean(y + 1));
+            let (la, lb) = (luma(&above), luma(&below));
+            let mut edge = minf(dist(&above, &below) / (14.0 + 0.22 * maxf(la, lb)), 1.6);
+            if la > 60.0 && lb > la {
+                edge *= 0.2; // by day land is darker than the sky; what is brighter is a cloud
+            }
+            let body = (sum[i + 1 + RIDGE_BODY] - sum[i + 1] - sum[i] + sum[i - RIDGE_BODY]) / RIDGE_BODY as f32;
+            if r >= 4 {
+                seen += maxf(rough[i - 4] - 0.6, 0.0);
+            }
+            let (mut top, mut via) = (if x == 0 { 0.0 } else { -1e9f32 }, r);
+            if x > 0 {
+                for k in r.saturating_sub(RIDGE_STEEP)..(r + RIDGE_STEEP + 1).min(rows) {
+                    let v = best[k] - 0.2 * absf(k as f32 - r as f32);
+                    if v > top {
+                        (top, via) = (v, k);
+                    }
+                }
+            }
+            next[r] = top + edge + 0.5 * clampf(body, -1.5, 1.5) - minf(0.12 * seen, 4.0);
+            // The way back, and what the line would show for itself here: contrast, and grain above it.
+            back[x * rows + r] = via as u32 | ((edge * 150.0) as u32) << 16 | (minf(seen * 25.0, 255.0) as u32) << 24;
+        }
+        best[..rows].copy_from_slice(&next[..rows]);
+    }
+    let mut r = 0;
+    for k in 1..rows {
+        if best[k] > best[r] {
+            r = k;
+        }
+    }
+    let (mut edge, mut busy, mut sky) = // averages along the line
+         (0f32, 0f32, 0f32);
+    for x in (0..w).rev() {
+        let b = back[x * rows + r];
+        edge += (b >> 16 & 255) as f32 / 150.0 / w as f32;
+        busy += (b >> 24) as f32 / 25.0 / w as f32;
+        sky += r as f32 / w as f32;
+        out[x] = (y0 + r) as f32 + 0.5;
+        r = (b & 0xFFFF) as usize;
+    }
+    // 1-2-1 takes the staircase out and leaves the summits.
+    for _ in 0..3 {
+        let mut prev = out[0];
+        for x in 0..w {
+            let (cur, n) = (out[x], out[(x + 1).min(w - 1)]);
+            out[x] = (prev + 2.0 * cur + n) / 4.0;
+            prev = cur;
+        }
+    }
+    // Plain to see, under a calm sky, and mostly below where even the shortest clock ends.
+    edge > 0.22 && busy < 2.5 && y0 as f32 + sky > h as f32 * (CLOCK_SHORTEST - 0.03)
+}
+
+/// The light on the ridge at `at` (0..=1) of the song: [row of its head, how bright the line behind
+/// it glows, how large the head is]. It breathes while the music plays (`energy` 1) and rests at 1.
+fn light(ridge: &[f32], at: f32, t: f32, energy: f32) -> [f32; 3] {
+    if ridge.is_empty() {
+        return [0.0; 3];
+    }
+    let u = maxf(clampf(at, 0.0, 1.0) * ridge.len() as f32 - 0.5, 0.0);
+    let i = (u as usize).min(ridge.len() - 1);
+    let (a, b) = (ridge[i], ridge[(i + 1).min(ridge.len() - 1)]);
+    let wave = |hz: f32| unsafe { sinf((t * hz - ((t * hz) as i32) as f32) * core::f32::consts::TAU) };
+    let beat = energy * (0.6 * wave(0.55) + 0.4 * wave(0.85));
+    [a + (b - a) * (u - i as f32), 1.0 - 0.14 * energy + 0.14 * beat, 1.0 + 0.12 * beat]
+}
+
+/// `void nativeLight(float[] ridge, float at, float t, float energy, float[] out)`: see [`light`].
+/// `t` may start over every 20 s unnoticed.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeLight(
+    env: Env,
+    _c: Obj,
+    line: Obj,
+    at: f32,
+    t: f32,
+    energy: f32,
+    out: Obj,
+) {
+    let mut buf = [0f32; MAX_W];
+    let n = alen(env, line).min(MAX_W);
+    get_region(env, line, GET_FLOAT_ARRAY_REGION, &mut buf[..n]);
+    set_region(env, out, SET_FLOAT_ARRAY_REGION, &light(&buf[..n], at, t, energy));
+}
+
 /// Glass for a backdrop: over a dark one more opaque and touched with its hue, over a bright one
 /// clearer at the top, with a stronger rim, shadow and vignette to hold the shape.
 fn style(s: &mut Scene, mean: &Rgb, rough: f32) {
@@ -454,12 +591,13 @@ fn style(s: &mut Scene, mean: &Rgb, rough: f32) {
     s.scrim = clampf(0.22 + 0.45 * bright + 0.33 * glare + 0.2 * busy, 0.0, 1.0);
 }
 
-/// `int nativeWallpaper(int[] argb, int w, int h, float top, float left, float right, float[] out, byte[] mask)`
+/// `int nativeWallpaper(int[] argb, int w, int h, float top, float left, float right, float[] out, byte[] mask, float[] ridge)`
 ///
 /// Runs once per wallpaper, off the UI thread. `top`, `left`, `right` are the clock's bounds as
 /// fractions; so are the lengths in `out`: [bottom, maskTop, maskEnd, peak, tintR, tintG, tintB
 /// (0..255), glass alpha at top, middle, foot, rim, shadow, scrim]. Rows maskTop..maskEnd of the
 /// picture's subject are packed into the start of `mask`. Returns the number of rows, 0 for none.
+/// `ridge` gets the height of the skyline in each column; its first is negative if there is none.
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeWallpaper(
     env: Env,
@@ -472,6 +610,7 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeWallpaper(
     right: f32,
     out: Obj,
     mask: Obj,
+    skyline: Obj,
 ) -> i32 {
     if !(32..=MAX_W as i32).contains(&w) || !(64..=4096).contains(&h) {
         return 0;
@@ -488,6 +627,7 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeWallpaper(
     let p: *mut u32 = pin(env, argb);
     let m: *mut u8 = pin(env, mask);
     let mut res = [0f32; 13];
+    let mut line = [-1f32; MAX_W];
     let mut rows = 0;
     if !p.is_null() && !m.is_null() {
         let px = core::slice::from_raw_parts(p, n);
@@ -503,6 +643,13 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeWallpaper(
         let s = analyze(px, soft, w, h, clampf(top, 0.0, 0.3) * hf, l, r, m);
         rows = s.mask_end - s.mask_top;
         m.copy_within(s.mask_top * w..s.mask_end * w, 0);
+        // `tmp` has done its work: the ridge finds its way back in there.
+        if !ridge(px, soft, w, h, (clampf(top, 0.0, 0.3) * hf) as usize, tmp, &mut line) {
+            line[0] = -hf;
+        }
+        for v in &mut line[..w] {
+            *v /= hf;
+        }
         res = [
             s.bottom / hf, s.mask_top as f32 / hf, s.mask_end as f32 / hf, s.peak / hf,
             s.tint[0], s.tint[1], s.tint[2],
@@ -517,6 +664,7 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeWallpaper(
     }
     free(work as *mut c_void);
     set_region(env, out, SET_FLOAT_ARRAY_REGION, &res);
+    set_region(env, skyline, SET_FLOAT_ARRAY_REGION, &line[..w]);
     rows as i32
 }
 
@@ -1084,6 +1232,68 @@ mod tests {
         }
         // Rows outside the band are never touched.
         assert!(mask[..s.mask_top * W].iter().all(|&m| m == 0) && mask[s.mask_end * W..].iter().all(|&m| m == 0));
+    }
+
+    fn skyline(f: impl Fn(usize, usize) -> u32) -> Option<Vec<f32>> {
+        let px: Vec<u32> = (0..W * H).map(|i| f(i % W, i / W)).collect();
+        let (mut tmp, mut soft) = (vec![0u32; W * H], vec![0u32; W * H]);
+        box_pass(&px, &mut tmp, W, 1, H, W, 1);
+        box_pass(&tmp, &mut soft, H, W, W, 1, 1);
+        let mut out = vec![0f32; W];
+        ridge(&px, &soft, W, H, TOP as usize, &mut tmp, &mut out).then_some(out)
+    }
+
+    #[test]
+    fn the_ridge_follows_a_peak_by_night() {
+        let r = skyline(night(150.0, 0.8)).expect("a ridge");
+        for (x, y) in r.iter().enumerate() {
+            let real = 150.0 + absf(x as f32 - 90.0) * 0.8;
+            assert!((y - real).abs() < 3.0, "column {x}: {y} is not {real}");
+        }
+    }
+
+    #[test]
+    fn the_ridge_is_neither_the_cloud_above_it_nor_the_shore_below() {
+        let r = skyline(|x, y| {
+            let ridge = 190.0 + 14.0 * unsafe { sinf(x as f32 / 23.0) };
+            let g = 9.0 * grain(x, y);
+            if y as f32 >= 290.0 {
+                argb(40.0 + g, 90.0 + g, 150.0 + g) // a lake
+            } else if y as f32 >= ridge {
+                argb(70.0 + g, 85.0 + g, 95.0 + g)
+            } else if y as f32 >= 150.0 - 0.1 * x as f32 {
+                argb(214.0, 206.0, 190.0) // a bank of cloud
+            } else {
+                argb(84.0, 126.0, 170.0)
+            }
+        })
+        .expect("a ridge");
+        for (x, y) in r.iter().enumerate() {
+            let real = 190.0 + 14.0 * unsafe { sinf(x as f32 / 23.0) };
+            assert!((y - real).abs() < 3.0, "column {x}: {y} is not {real}");
+        }
+    }
+
+    #[test]
+    fn no_ridge_where_there_is_none() {
+        assert!(skyline(|_, _| argb(20.0, 30.0, 40.0)).is_none(), "plain");
+        assert!(skyline(|_, y| argb(y as f32 * 0.6, 80.0, 200.0 - y as f32 * 0.3)).is_none(), "gradient");
+        assert!(skyline(|x, y| { let g = 90.0 + 60.0 * grain(x, y); argb(g, g, g) }).is_none(), "noise");
+        assert!(skyline(|x, y| { let g = 120.0 + 70.0 * grain(x / 9, y / 9); argb(g, g * 0.8, g * 0.6) }).is_none(), "pattern");
+    }
+
+    #[test]
+    fn the_light_keeps_to_the_ridge() {
+        let line = [0.5, 0.4, 0.3, 0.6];
+        assert_eq!(light(&line, 0.0, 0.0, 0.0), [0.5, 1.0, 1.0]);
+        assert_eq!(light(&line, 1.0, 3.0, 0.0)[0], 0.6);
+        for i in 0..=200 {
+            let l = light(&line, i as f32 / 200.0, i as f32 * 0.1, 1.0);
+            assert!((0.3..=0.6).contains(&l[0]) && (0.7..=1.0).contains(&l[1]) && (0.85..=1.15).contains(&l[2]), "{l:?}");
+        }
+        assert_eq!(light(&[], 0.5, 1.0, 1.0), [0.0; 3]);
+        let (a, b) = (light(&line, 0.5, 0.0, 1.0), light(&line, 0.5, 20.0, 1.0));
+        assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3), "the loop shows");
     }
 
     #[test]
