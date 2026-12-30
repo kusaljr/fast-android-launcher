@@ -262,6 +262,12 @@ final class Island implements Choreographer.FrameCallback {
     }
 
     /** True when an unlocked, upright phone would show calls and alarms here instead of full screen. */
+    /** Something of it is on screen: what is sampled in the middle of the status bar is the Island itself. */
+    static boolean shown() {
+        Island i = inst;
+        return i != null && i.attached;
+    }
+
     static boolean available() {
         Island i = inst;
         return i != null && i.W < i.H && !i.svc.islandBlocked();

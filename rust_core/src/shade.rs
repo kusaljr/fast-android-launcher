@@ -1875,16 +1875,19 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeBarTintBuffer(
     sb: i32,
     logical_w: i32,
     was_dark: i32,
+    island: i32,
 ) -> i32 {
-    const XS: [f32; 8] = [0.03, 0.075, 0.315, 0.36, 0.64, 0.685, 0.925, 0.97];
+    // The outer four first: the others are under the Island when there is one.
+    const XS: [f32; 8] = [0.03, 0.075, 0.925, 0.97, 0.315, 0.36, 0.64, 0.685];
+    let xs = if island != 0 { &XS[..4] } else { &XS[..] };
     let r = with_screen(env, hb, |src, w, h, stride| {
         let k = w as f32 / maxf(logical_w as f32, 1.0);
         let mut px = [0i32; 16];
         let mut n = 0;
         for row in [0.42_f32, 0.82] {
             let y = ((sb as f32 * row * k) as usize).min(h - 1);
-            for fx in XS {
-                let x = ((fx * w as f32) as usize).min(w - 1);
+            for fx in xs {
+                let x = ((*fx * w as f32) as usize).min(w - 1);
                 let i = (y * stride + x) * 4;
                 px[n] = (0xFF00_0000u32 | ((src[i] as u32) << 16) | ((src[i + 1] as u32) << 8) | src[i + 2] as u32) as i32;
                 n += 1;
@@ -2188,17 +2191,25 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeSortNotifications(
     set_region(env, order, SET_INT_ARRAY_REGION, &o[..n]);
 }
 
+/// Dark glyphs or light ones, by the median: a few samples that hit a glyph or an icon do not count.
 fn bar_tint(px: &[i32], was_dark: bool) -> bool {
-    if px.is_empty() {
+    let n = px.len().min(16);
+    if n == 0 {
         return was_dark;
     }
-    let mut sum = 0i32;
-    for p in px {
-        let p = *p as u32;
-        sum += ((((p >> 16) & 255) * 77 + ((p >> 8) & 255) * 150 + (p & 255) * 29) >> 8) as i32;
+    let mut l = [0i32; 16];
+    for i in 0..n {
+        let p = px[i] as u32;
+        let v = ((((p >> 16) & 255) * 77 + ((p >> 8) & 255) * 150 + (p & 255) * 29) >> 8) as i32;
+        let mut j = i;
+        while j > 0 && l[j - 1] > v {
+            l[j] = l[j - 1];
+            j -= 1;
+        }
+        l[j] = v;
     }
-    let avg = sum / px.len() as i32;
-    if was_dark { avg > 140 } else { avg > 176 }
+    let mid = l[(n - 1) / 2];
+    if was_dark { mid > 140 } else { mid > 176 }
 }
 
 /// Perceptual brightness curve. dir 0: slider 0..1 -> setting 0..1, dir 1: inverse.
@@ -2602,6 +2613,14 @@ mod tests {
         assert!(!bar_tint(&black, true));
         assert!(!bar_tint(&mid, false));
         assert!(bar_tint(&mid, true));
+    }
+
+    #[test]
+    fn bar_tint_ignores_stray_samples() {
+        let (w, k) = (0xFFFFFFFFu32 as i32, 0xFF000000u32 as i32);
+        assert!(bar_tint(&[w, k, w, w, k, w, w, k], false)); // black glyphs on white
+        assert!(!bar_tint(&[k, w, k, k, w, k, k, w], true)); // white glyphs on black
+        assert!(!bar_tint(&[w, k], true)); // undecided: the light ones carry a shadow
     }
 
     #[test]

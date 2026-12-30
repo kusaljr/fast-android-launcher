@@ -254,7 +254,7 @@ final class Core {
     static native int nativeFrostBuffer(android.hardware.HardwareBuffer hb, int[] out, int fw, int fh, int radius);
 
     /** Status-bar tint straight from a screenshot buffer: 1 dark glyphs, 0 light, -1 unreadable. */
-    static native int nativeBarTintBuffer(android.hardware.HardwareBuffer hb, int statusBar, int logicalW, int wasDark);
+    static native int nativeBarTintBuffer(android.hardware.HardwareBuffer hb, int statusBar, int logicalW, int wasDark, int island);
 
     // ───────────────────────── Lock Screen + calendar (lock.rs) ─────────────────────────
 

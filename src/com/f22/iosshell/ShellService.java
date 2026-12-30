@@ -21,6 +21,7 @@ import android.hardware.HardwareBuffer;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Handler;
@@ -29,7 +30,9 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.telephony.SignalStrength;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
 import android.text.format.DateFormat;
 import android.view.Display;
@@ -110,7 +113,10 @@ public final class ShellService extends AccessibilityService {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     // ── iOS status bar state ──
-    private boolean bar, barDark, barCharging, barWifi, barAir;
+    private boolean bar, barDark, barCharging, barWifi, barWifiBad, barMobile, barAir;
+    private String barKind = "";
+    private Network wifiNet;
+    private static final long WIFI_CHECK_MS = 4000;
     private final HashMap<String, Boolean> barTintCache = new HashMap<>();
     private String lastBarPkg, samplePkg;
     /** A bundled app is in front and has set the glyph colour itself. */
@@ -139,6 +145,10 @@ public final class ShellService extends AccessibilityService {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                svc.touched();
+                return false;
+            }
             svc.edgeTouch(side, e);
             return true;
         }
@@ -277,10 +287,7 @@ public final class ShellService extends AccessibilityService {
         } else {
             if (bar) {
                 barClock(); // may be minutes stale
-                if (lastBarPkg == null || !barTintCache.containsKey(lastBarPkg)) {
-                    main.removeCallbacks(sample);
-                    main.postDelayed(sample, 900);
-                }
+                resample(900);
             }
             attachStrips();
         }
@@ -304,7 +311,7 @@ public final class ShellService extends AccessibilityService {
     private void attachStrips() {
         if (stripsOn || left == null) return;
         try {
-            wm.addView(left, stripParams(Gravity.TOP | Gravity.LEFT));
+            wm.addView(left, watching(stripParams(Gravity.TOP | Gravity.LEFT)));
             wm.addView(right, stripParams(Gravity.TOP | Gravity.RIGHT));
         } catch (Throwable ignored) {
         }
@@ -385,13 +392,19 @@ public final class ShellService extends AccessibilityService {
         return lp;
     }
 
+    /** One strip is also told, without where, that the screen below was touched: see touched(). */
+    private static WindowManager.LayoutParams watching(WindowManager.LayoutParams lp) {
+        lp.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        return lp;
+    }
+
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
         int night = c.uiMode & Configuration.UI_MODE_NIGHT_MASK;
         if (lastNightMode != -1 && night != lastNightMode) {
             barTintCache.clear();
-            lastBarPkg = null;
+            resample(900);
         }
         lastNightMode = night;
         if (wm == null) return;
@@ -399,7 +412,7 @@ public final class ShellService extends AccessibilityService {
         Island.configure(W, H, cutL, cutR, cutB, sb, d);
         if (stripsOn) {
             try {
-                wm.updateViewLayout(left, stripParams(Gravity.TOP | Gravity.LEFT));
+                wm.updateViewLayout(left, watching(stripParams(Gravity.TOP | Gravity.LEFT)));
                 wm.updateViewLayout(right, stripParams(Gravity.TOP | Gravity.RIGHT));
             } catch (Throwable ignored) {
             }
@@ -433,19 +446,17 @@ public final class ShellService extends AccessibilityService {
             frontPkg = pkg;
             Island.sync();
         }
-        if (!bar || locked || appTint || pkg.equals(lastBarPkg)) return;
-        lastBarPkg = pkg;
-        main.removeCallbacks(sample);
-        Boolean cached = barTintCache.get(pkg);
-        if (cached != null) {
-            if (cached != barDark && !sheetOn) {
+        if (!bar || locked || appTint) return;
+        if (!pkg.equals(lastBarPkg)) {
+            lastBarPkg = pkg;
+            // What this app had last time is the best guess until its window has settled.
+            Boolean cached = barTintCache.get(pkg);
+            if (cached != null && cached != barDark && !sheetOn) {
                 barDark = cached;
                 redrawBar();
             }
-            return;
         }
-        // Sample once per unseen package after launch settles, then serve from cache with zero readback.
-        main.postDelayed(sample, 900);
+        resample(700); // the same app too: its next screen may be of the other colour
     }
 
     private static final String SYSTEM_UI = "com.android.systemui";
@@ -699,13 +710,19 @@ public final class ShellService extends AccessibilityService {
         setBar(on);
     }
 
+    private static final String DATA_SIM = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
+
     private final BroadcastReceiver barRx = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
             if (Intent.ACTION_BATTERY_CHANGED.equals(i.getAction())) {
                 if (!barBattery(i)) return;
+            } else if (DATA_SIM.equals(i.getAction())) {
+                watchKind(true);
+                return;
             } else {
                 syncLock(); // once a minute, as a backstop
+                if (inApp()) resample(0); // a video, say, changes with no touch
                 barClock();
                 barAir = Settings.Global.getInt(getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
             }
@@ -713,30 +730,133 @@ public final class ShellService extends AccessibilityService {
         }
     };
 
+    /** What carries the data now: over mobile data its kind (LTE, H+...) is shown. */
     private final ConnectivityManager.NetworkCallback netCb = new ConnectivityManager.NetworkCallback() {
         @Override
         public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {
-            final boolean w = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-            final int lvl = w ? Math.max(1, Math.min(3, (WifiManager.calculateSignalLevel(caps.getSignalStrength(), 4)))) : 0;
+            final boolean cell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+            main.post(() -> mobile(cell));
+        }
+
+        @Override
+        public void onLost(Network n) {
+            main.post(() -> mobile(false));
+        }
+    };
+
+    private void mobile(boolean on) {
+        if (on == barMobile) return;
+        barMobile = on;
+        redrawBar();
+    }
+
+    /** Wi-Fi by itself: without internet it is not what carries the data, but it is still connected. */
+    private final ConnectivityManager.NetworkCallback wifiCb = new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {
+            final int lvl = Math.max(1, Math.min(3, WifiManager.calculateSignalLevel(caps.getSignalStrength(), 4)));
+            final boolean ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
             main.post(() -> {
-                if (w != barWifi || lvl != barWifiLevel) {
-                    barWifi = w;
-                    barWifiLevel = lvl;
-                    redrawBar();
+                boolean same = barWifi && lvl == barWifiLevel;
+                wifiNet = n;
+                barWifi = true;
+                barWifiLevel = lvl;
+                if (ok) {
+                    main.removeCallbacks(wifiBad);
+                    same &= !barWifiBad;
+                    barWifiBad = false;
+                } else if (!barWifiBad && !main.hasCallbacks(wifiBad)) {
+                    main.postDelayed(wifiBad, WIFI_CHECK_MS); // just connected, it is still being tried
                 }
+                if (!same) redrawBar();
             });
         }
 
         @Override
         public void onLost(Network n) {
             main.post(() -> {
-                if (barWifi) {
-                    barWifi = false;
-                    redrawBar();
-                }
+                if (!n.equals(wifiNet)) return; // roamed: another one has taken over
+                main.removeCallbacks(wifiBad);
+                wifiNet = null;
+                barWifi = barWifiBad = false;
+                redrawBar();
             });
         }
     };
+
+    private final Runnable wifiBad = () -> {
+        if (!barWifi || barWifiBad) return;
+        barWifiBad = true;
+        redrawBar();
+    };
+
+    /** The kind of mobile network of the SIM that is used for data. */
+    private final class KindCb extends TelephonyCallback implements TelephonyCallback.DisplayInfoListener {
+        @Override
+        public void onDisplayInfoChanged(TelephonyDisplayInfo i) {
+            String k = kind(i.getNetworkType(), i.getOverrideNetworkType());
+            if (k.equals(barKind)) return;
+            barKind = k;
+            if (barMobile) redrawBar();
+        }
+    }
+
+    private KindCb kindCb;
+    private TelephonyManager kindTm;
+
+    static String kind(int type, int over) {
+        switch (over) {
+            case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA:
+            case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED: return "5G";
+            case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA:
+            case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_ADVANCED_PRO: return "LTE+";
+        }
+        switch (type) {
+            case TelephonyManager.NETWORK_TYPE_NR: return "5G";
+            case TelephonyManager.NETWORK_TYPE_LTE: return "LTE";
+            case TelephonyManager.NETWORK_TYPE_HSPAP: return "H+";
+            case TelephonyManager.NETWORK_TYPE_HSPA:
+            case TelephonyManager.NETWORK_TYPE_HSDPA:
+            case TelephonyManager.NETWORK_TYPE_HSUPA: return "H";
+            case TelephonyManager.NETWORK_TYPE_UMTS:
+            case TelephonyManager.NETWORK_TYPE_TD_SCDMA: return "3G";
+            case TelephonyManager.NETWORK_TYPE_EDGE: return "E";
+            case TelephonyManager.NETWORK_TYPE_GPRS:
+            case TelephonyManager.NETWORK_TYPE_GSM: return "G";
+            default: return "";
+        }
+    }
+
+    private void watchKind(boolean on) {
+        try {
+            if (kindCb != null) kindTm.unregisterTelephonyCallback(kindCb);
+        } catch (Throwable ignored) {
+        }
+        kindCb = null;
+        if (!on) return;
+        try {
+            kindTm = getSystemService(TelephonyManager.class);
+            int sub = SubscriptionManager.getDefaultDataSubscriptionId();
+            if (sub != SubscriptionManager.INVALID_SUBSCRIPTION_ID) kindTm = kindTm.createForSubscriptionId(sub);
+            kindCb = new KindCb();
+            kindTm.registerTelephonyCallback(getMainExecutor(), kindCb);
+        } catch (Throwable ignored) {
+            kindCb = null;
+        }
+    }
+
+    /** For ADB: shows "LTE" and the like, or "wifi" / "nowifi" for Wi-Fi with and without internet, until the network next changes. */
+    static void testNet(String s) {
+        ShellService v = inst;
+        if (v == null) return;
+        v.barWifi = s.contains("wifi");
+        v.barWifiBad = s.contains("nowifi");
+        String k = s.replace("nowifi", "").replace("wifi", "").trim();
+        v.barMobile = !k.isEmpty();
+        if (v.barMobile) v.barKind = k;
+        v.redrawBar();
+    }
 
     private final class SignalCb extends TelephonyCallback implements TelephonyCallback.SignalStrengthsListener {
         @Override
@@ -766,12 +886,18 @@ public final class ShellService extends AccessibilityService {
             f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
             f.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
             f.addAction(Intent.ACTION_BATTERY_CHANGED);
+            f.addAction(DATA_SIM);
             Intent st = registerReceiver(barRx, f);
             if (st != null && Intent.ACTION_BATTERY_CHANGED.equals(st.getAction())) barBattery(st);
             try {
                 cm.registerDefaultNetworkCallback(netCb);
             } catch (Throwable ignored) {
             }
+            try {
+                cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiCb);
+            } catch (Throwable ignored) {
+            }
+            watchKind(true);
             try {
                 signalCb = new SignalCb();
                 tm.registerTelephonyCallback(getMainExecutor(), signalCb);
@@ -789,6 +915,14 @@ public final class ShellService extends AccessibilityService {
                 cm.unregisterNetworkCallback(netCb);
             } catch (Throwable ignored) {
             }
+            try {
+                cm.unregisterNetworkCallback(wifiCb);
+            } catch (Throwable ignored) {
+            }
+            watchKind(false);
+            main.removeCallbacks(wifiBad);
+            barWifi = barWifiBad = barMobile = false;
+            wifiNet = null;
             try {
                 if (signalCb != null) tm.unregisterTelephonyCallback(signalCb);
             } catch (Throwable ignored) {
@@ -859,7 +993,7 @@ public final class ShellService extends AccessibilityService {
         final int ink = barDark ? 0xFF000000 : 0xFFFFFFFF;
         final float cy = sb * 0.5f + 1.5f * d;
         if (barDark) {
-            p.clearShadowLayer();
+            p.setShadowLayer(2.2f * d, 0, 0, 0xB0FFFFFF); // unseen on white; what is left of them should it turn black
         } else {
             p.setShadowLayer(2.2f * d, 0, 0.6f * d, 0x50000000); // keeps white glyphs legible on mid-tones
         }
@@ -872,8 +1006,18 @@ public final class ShellService extends AccessibilityService {
             c.drawText(barTime, cx, cy + 5.9f * d, p);
             return;
         }
-        float sigW = 17 * d, wifiW = barWifi ? 16.5f * d + 6 * d : 0, batW = 27 * d;
-        float x = cx - (sigW + 6 * d + wifiW + batW) * 0.5f;
+        boolean cell = barMobile && !barAir && !barKind.isEmpty();
+        // Beside the Island there is no room for both: what carries the data stays.
+        boolean wifi = barWifi && !(cell && Island.shown()), bad = wifi && barWifiBad;
+        float kindW = 0;
+        if (cell) {
+            p.setTypeface(SEMIBOLD);
+            p.setTextSize(12.5f * d);
+            p.setTextAlign(Paint.Align.LEFT);
+            kindW = p.measureText(barKind) + 6 * d;
+        }
+        float sigW = 17 * d, wifiW = wifi ? 22.5f * d : 0, batW = 27 * d;
+        float x = cx - (sigW + 6 * d + kindW + wifiW + batW) * 0.5f;
         float base = cy + 5.6f * d;
 
         // cellular bars (or nothing lit in airplane mode)
@@ -884,21 +1028,37 @@ public final class ShellService extends AccessibilityService {
         }
         x += sigW + 6 * d;
 
-        if (barWifi) {
+        if (cell) {
+            p.setAlpha(255);
+            c.drawText(barKind, x, base - 0.4f * d, p);
+            x += kindW;
+        }
+
+        if (wifi) {
             float wx = x + 8.2f * d, wy = base - 0.8f * d;
+            float ex = wx + 6.1f * d;
+            c.save();
+            // The "!" stands over the right end of the waves, in a gap of its own.
+            if (bad) c.clipOutRect(ex - 2.5f * d, base - 10.6f * d, ex + 4 * d, base + d);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(2.4f * d);
             p.setStrokeCap(Paint.Cap.ROUND);
             for (int i = 1; i <= 2; i++) {
                 float r = (0.6f + 4.1f * i) * d;
-                p.setAlpha(i < barWifiLevel ? 255 : 80);
+                p.setAlpha(!bad && i < barWifiLevel ? 255 : 80);
                 br.set(wx - r, wy - r, wx + r, wy + r);
                 c.drawArc(br, 228, 84, false, p);
             }
             p.setStyle(Paint.Style.FILL);
-            p.setAlpha(255);
+            p.setAlpha(bad ? 80 : 255);
             c.drawCircle(wx, wy - 0.4f * d, 1.8f * d, p);
-            x += 16.5f * d + 6 * d;
+            c.restore();
+            if (bad) { // connected, but there is no internet behind it
+                p.setAlpha(255);
+                c.drawRoundRect(ex - 1.1f * d, base - 9.6f * d, ex + 1.1f * d, base - 3.4f * d, 1.1f * d, 1.1f * d, p);
+                c.drawCircle(ex, base - 1.2f * d, 1.25f * d, p);
+            }
+            x += wifiW;
         }
 
         // battery with the percentage inside, like iOS 16+
@@ -927,12 +1087,27 @@ public final class ShellService extends AccessibilityService {
         c.restore();
     }
 
+    /** A touch may scroll or open something of another colour; looked at once the finger has been still for a while. */
+    private void touched() {
+        if (inApp()) resample(1000);
+    }
+
+    /** Another app is in front. Behind the Home Screen's bar is the wallpaper, which stays as it is. */
+    private boolean inApp() {
+        return bar && !locked && !appTint && lastBarPkg != null && !lastBarPkg.equals(getPackageName());
+    }
+
+    private void resample(long delay) {
+        main.removeCallbacks(sample);
+        main.postDelayed(sample, delay);
+    }
+
     /**
-     * Glyph colour follows what is behind the bar: sampled at most once per unseen package after
-     * launch settles, then cached so normal app switches do zero SurfaceFlinger GPU readbacks.
+     * Glyph colour follows what is behind the bar. Each look is a SurfaceFlinger readback, so there
+     * is one only after a window has changed or the touches have stopped, never while they go on.
      */
     private final Runnable sample = () -> {
-        if (!bar || sheetOn || locked || appTint) return;
+        if (!bar || sheetOn || locked || appTint || Island.covering() || !pm.isInteractive()) return;
         samplePkg = lastBarPkg;
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run, this.tintShot);
@@ -947,7 +1122,7 @@ public final class ShellService extends AccessibilityService {
             int res = -1;
             HardwareBuffer hb = r.getHardwareBuffer();
             try {
-                res = Core.nativeBarTintBuffer(hb, sb, W, barDark ? 1 : 0);
+                res = Core.nativeBarTintBuffer(hb, sb, W, barDark ? 1 : 0, Island.shown() ? 1 : 0);
             } catch (Throwable ignored) {
             } finally {
                 hb.close();

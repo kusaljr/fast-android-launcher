@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
 /**
  * Messages that have just arrived, for the Dynamic Island to announce: with the stock shade blocked
  * nothing else pops up, and a buzz alone does not say what came. Everything Signal, WhatsApp and
- * Messenger alert about counts, and conversations of any other app. Main thread, but for pictures.
+ * Messenger alert about counts, and conversations of any other app; of everything else, what the
+ * stock shade would have popped up. Main thread, but for pictures.
  */
 final class Messages {
     static final class M {
@@ -47,9 +48,10 @@ final class Messages {
         }
     };
 
-    /** alerts: it made itself heard, and Do Not Disturb let it. */
-    static void posted(Context c, StatusBarNotification sbn, ShellNotifications.N e, boolean alerts) {
-        if (!e.msg && !chat(e.pkg) || e.call) return;
+    /** alerts: it made itself heard, and Do Not Disturb let it. urgent: it is of the kind that pops up. */
+    static void posted(Context c, StatusBarNotification sbn, ShellNotifications.N e, boolean alerts, boolean urgent) {
+        boolean chat = e.msg || chat(e.pkg);
+        if (!chat && !urgent || e.call) return;
         Notification n = sbn.getNotification();
         if ((n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE)) != 0) return;
         Bundle x = n.extras;
@@ -77,13 +79,16 @@ final class Messages {
             if (face == null && who != null) face = who.getIcon();
         }
         String stamp = at + "|" + text;
-        if (stamp.equals(seen.put(e.key, stamp)) || mine || !alerts || !Island.available()) return;
+        String before = seen.put(e.key, stamp);
+        if (stamp.equals(before) || mine || !alerts || !Island.available()) return;
+        // A download counting up and the like: announced once, as the app asked.
+        if (!chat && before != null && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0) return;
         final M m = new M();
         m.key = e.key;
         m.pkg = e.pkg;
         if (ShellNotifications.priv) {
             // Private Mode: the app's icon is all that tells one message from another.
-            m.name = LockPrivacy.placeholder(true);
+            m.name = LockPrivacy.placeholder(chat);
             m.text = "Tap to open";
             face = null;
         } else {

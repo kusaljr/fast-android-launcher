@@ -157,7 +157,7 @@ public final class ShellNotifications extends NotificationListenerService {
         // Our own call / alarm / timer notifications are shown by the Island and the apps
         // themselves; only the "call back" reminder belongs in Notification Centre.
         if (getPackageName().equals(sbn.getPackageName()) && !"remind".equals(n.getChannelId()) && !TestCalls.APP_CHANNEL.equals(n.getChannelId())
-                && !TestCalls.MSG_CHANNEL.equals(n.getChannelId())) return;
+                && !TestCalls.MSG_CHANNEL.equals(n.getChannelId()) && !TestCalls.ALERT_CHANNEL.equals(n.getChannelId())) return;
         // Ringing in Signal, WhatsApp...: the Island or the call screen has it, with its buttons.
         boolean call = AppCalls.posted(this, sbn, label(sbn.getPackageName()));
         if (call && AppCalls.ringing() != null && AppCalls.ringing().key.equals(key)) return;
@@ -225,7 +225,8 @@ public final class ShellNotifications extends NotificationListenerService {
         }
         all.add(e);
         while (all.size() > Core.MAXS) all.remove(0);
-        Messages.posted(this, sbn, e, fresh && let && importance >= NotificationManager.IMPORTANCE_DEFAULT);
+        Messages.posted(this, sbn, e, fresh && let && importance >= NotificationManager.IMPORTANCE_DEFAULT,
+                importance >= NotificationManager.IMPORTANCE_HIGH);
     }
 
     private String label(String pkg) {

@@ -29,7 +29,7 @@ import android.telecom.TelecomManager;
  * account disabled until `telecom set-phone-account-enabled` switches it on.
  */
 public final class TestCalls extends ConnectionService {
-    static final String APP_CHANNEL = "test_call", MSG_CHANNEL = "test_message";
+    static final String APP_CHANNEL = "test_call", MSG_CHANNEL = "test_message", ALERT_CHANNEL = "test_alert";
 
     /** What a messenger posts: a conversation with the sender's picture, opening our settings. No text: takes it away. */
     static void message(Context c, String name, String text, long at) {
@@ -45,6 +45,21 @@ public final class TestCalls extends ConnectionService {
         Person who = new Person.Builder().setName(name).setIcon(Icon.createWithBitmap(face)).build();
         nm.notify(MSG_CHANNEL, 1, new Notification.Builder(c, MSG_CHANNEL).setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setStyle(new Notification.MessagingStyle(new Person.Builder().setName("Me").build()).addMessage(text, at, who))
+                .setContentIntent(PendingIntent.getActivity(c, 0, new Intent(c, SettingsActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true).build());
+    }
+
+    /** What a bank or a delivery app posts: a plain notification of the kind that pops up. No text: takes it away. */
+    static void alert(Context c, String title, String text) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (text == null) {
+            nm.cancel(ALERT_CHANNEL, 1);
+            nm.deleteNotificationChannel(ALERT_CHANNEL);
+            return;
+        }
+        nm.createNotificationChannel(new NotificationChannel(ALERT_CHANNEL, "Test alert", NotificationManager.IMPORTANCE_HIGH));
+        nm.notify(ALERT_CHANNEL, 1, new Notification.Builder(c, ALERT_CHANNEL).setSmallIcon(android.R.drawable.stat_notify_more)
+                .setContentTitle(title).setContentText(text)
                 .setContentIntent(PendingIntent.getActivity(c, 0, new Intent(c, SettingsActivity.class), PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true).build());
     }
