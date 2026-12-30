@@ -1,4 +1,4 @@
-# iOS Shell
+# Fast Launcher
 
 A lightweight, single-process iOS-inspired Android shell built with pure Android SDK Java and a `no_std` Rust core (`libiosshell.so`) — **no Gradle, no AndroidX, under 1 MB** (~518 KB APK).
 
@@ -30,9 +30,9 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 
 ### Spotlight & Control Panel
 
-| Spotlight Search | iOS Shell Settings |
+| Spotlight Search | Fast Launcher Settings |
 | :---: | :---: |
-| <img src="screenshots/spotlight.png" width="240" alt="Spotlight Search" /> | <img src="screenshots/settings.png" width="240" alt="iOS Shell Settings Panel" /> |
+| <img src="screenshots/spotlight.png" width="240" alt="Spotlight Search" /> | <img src="screenshots/settings.png" width="240" alt="Fast Launcher Settings Panel" /> |
 
 ### Bundled Native Apps
 
@@ -57,7 +57,7 @@ Built and tuned for a Samsung Galaxy F22 (`SM-E225F`, Android 13 / One UI Core 5
 - **Nepali + Gregorian date & bottom circular glass widgets:** Shows both calendars (`Tuesday, Dec 29 · १४ पुष`) above the clock and three circular Liquid Glass widgets above Flashlight & Camera (Battery + temperature, Next Alarm / Clock, Nepali date + month progress ring).
 - **Single-stack notifications & privacy:** Collapses resting notifications into one peeking stack and redacts sensitive/private content (messages, emails, OTPs, VoIP calls) while locked.
 - **Now Playing card:** Whatever is playing shows above the Flashlight and Camera buttons with its cover, the Island's wavy seek bar, and previous / pause / next, all usable without unlocking. Notifications and the clock make room for it. Swiped aside it stays away, with the music playing on, until playback is started again.
-- **Private Mode** (iOS Shell settings): every notification in the Dynamic Island, Notification Center, and Lock Screen shows only its app, never the sender or the text, even while unlocked.
+- **Private Mode** (Fast Launcher settings): every notification in the Dynamic Island, Notification Center, and Lock Screen shows only its app, never the sender or the text, even while unlocked.
 
 ### Liquid Glass Shade & Dynamic Island
 - **Split shade:** Top-left pull-down for Notification Center, top-right pull-down for Control Center, frosted directly from the live screen buffer in Rust (`AHardwareBuffer`), laid out like an iPhone's: Settings and Power in the corners, carrier and battery under it, then connectivity, now playing, rotation lock, screen mirroring, Focus, brightness, volume, flashlight, timer, calculator and camera.
