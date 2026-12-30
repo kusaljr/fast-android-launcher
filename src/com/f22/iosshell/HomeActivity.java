@@ -39,7 +39,6 @@ import android.provider.Telephony;
 import android.text.TextUtils;
 import android.util.SizeF;
 import android.view.Choreographer;
-import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -197,17 +196,7 @@ public final class HomeActivity extends Activity {
         w.setStatusBarContrastEnforced(false);
         WindowManager.LayoutParams lp = w.getAttributes();
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        Display disp = getDisplay();
-        if (disp != null) {
-            // Ask for the panel's fastest mode (90 Hz on the F22).
-            Display.Mode best = disp.getMode();
-            for (Display.Mode m : disp.getSupportedModes()) {
-                if (m.getPhysicalWidth() == best.getPhysicalWidth()
-                        && m.getPhysicalHeight() == best.getPhysicalHeight()
-                        && m.getRefreshRate() > best.getRefreshRate()) best = m;
-            }
-            lp.preferredDisplayModeId = best.getModeId();
-        }
+        lp.preferredDisplayModeId = U.fastest(getDisplay());
         w.setAttributes(lp);
 
         ui = new Handler(Looper.getMainLooper());
@@ -1701,10 +1690,23 @@ public final class HomeActivity extends Activity {
         return true;
     }
 
+    /**
+     * Which modes there are follows the "Motion smoothness" setting, and the Home Screen outlives a change of
+     * it: asking once left the whole phone at 60 Hz after the setting was back at 90.
+     */
+    private void keepFastest() {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        int m = U.fastest(getDisplay());
+        if (m == 0 || m == lp.preferredDisplayModeId) return;
+        lp.preferredDisplayModeId = m;
+        getWindow().setAttributes(lp);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        keepFastest();
         if (veiled) {
             if (LockController.homeVeiled()) {
                 // Normally the Lock Screen is on its way back already; this is for when nothing brought it.

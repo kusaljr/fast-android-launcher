@@ -65,6 +65,17 @@ final class U {
         stroke.setStrokeJoin(Paint.Join.ROUND);
     }
 
+    /** The id of the panel's fastest mode at its present size (90 Hz on the F22), or 0. */
+    static int fastest(android.view.Display disp) {
+        if (disp == null) return 0;
+        android.view.Display.Mode best = disp.getMode();
+        for (android.view.Display.Mode m : disp.getSupportedModes()) {
+            if (m.getPhysicalWidth() == best.getPhysicalWidth() && m.getPhysicalHeight() == best.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        }
+        return best.getModeId();
+    }
+
     /** For the bundled apps, which can be started in a process that never showed the Home Screen. */
     static void ensure(Context c) {
         if (d != 0) return;

@@ -86,7 +86,7 @@ pub(crate) fn find(hay: &[u16], needle: &[u16]) -> Option<usize> {
     None
 }
 
-fn has(hay: &[u16], needle: &[u8]) -> bool {
+pub(crate) fn has(hay: &[u16], needle: &[u8]) -> bool {
     let n = needle.len();
     if n == 0 || n > hay.len() {
         return false;

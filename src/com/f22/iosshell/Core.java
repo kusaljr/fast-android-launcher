@@ -247,6 +247,18 @@ final class Core {
 
     static native float nativeCurve(int dir, float v);
 
+    // ───────────────────────── network chooser (net.rs) ─────────────────────────
+
+    /** flags: 1 connected, 2 saved. Fills order with one entry per name and returns how many. */
+    static native int nativeNetRank(int n, int[] name, int[] dbm, int[] flags, int[] order);
+
+    /** How many of the three waves a signal lights. */
+    static native int nativeNetWaves(int dbm);
+
+    static final int NET_OPEN = 0, NET_WEP = 1, NET_PSK = 2, NET_SAE = 3, NET_OTHER = 4;
+
+    static native int nativeNetSecurity(String capabilities);
+
     /**
      * Reads a screenshot's HardwareBuffer directly (AHardwareBuffer_lock), box-downsamples it to
      * fw x fh, frosts it, and writes ARGB into out. No Bitmap copy and no GPU context involved.

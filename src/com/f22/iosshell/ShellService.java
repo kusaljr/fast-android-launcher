@@ -669,6 +669,8 @@ public final class ShellService extends AccessibilityService {
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
         lp.setTitle("LiquidSheet");
+        lp.preferredDisplayModeId = U.fastest(getSystemService(android.hardware.display.DisplayManager.class)
+                .getDisplay(Display.DEFAULT_DISPLAY));
         sheet.frostBegin();
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run, shot);
@@ -804,6 +806,12 @@ public final class ShellService extends AccessibilityService {
 
     private KindCb kindCb;
     private TelephonyManager kindTm;
+
+    /** "LTE" and the like, or nothing. */
+    static String kindNow() {
+        ShellService s = inst;
+        return s == null ? "" : s.barKind;
+    }
 
     static String kind(int type, int over) {
         switch (over) {

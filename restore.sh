@@ -4,6 +4,7 @@ set -euo pipefail
 P=com.f22.iosshell
 adb shell "
 cmd statusbar send-disable-flag none
+helper=\$(pidof iosshell_helper) && kill \$helper
 cmd role add-role-holder android.app.role.HOME com.sec.android.app.launcher
 # Re-enable stock Samsung apps in case they were disabled after bundling into ios-shell.
 for pkg in com.samsung.android.dialer com.samsung.android.incallui com.samsung.android.app.contacts \

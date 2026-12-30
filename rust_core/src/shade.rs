@@ -1762,6 +1762,33 @@ fn frost(px: &mut [u32], w: usize, h: usize, r: usize, tmp: &mut [u32]) {
     }
 }
 
+/// The vignette that sits on the frost: alpha and colour at 0, 55 and 100 % of the radius.
+const VIGNETTE: [(f32, [f32; 4]); 3] = [
+    (0.0, [0x54 as f32, 0x0E as f32, 0x13 as f32, 0x22 as f32]),
+    (0.55, [0x70 as f32, 0x08 as f32, 0x0A as f32, 0x12 as f32]),
+    (1.0, [0x98 as f32, 0x04 as f32, 0x05 as f32, 0x08 as f32]),
+];
+
+/// Lays the vignette into the frost itself. Drawn on top of it, it was a second blended pass over
+/// the whole screen on every frame; this way the backdrop is one opaque picture.
+fn vignette(px: &mut [u32], w: usize, h: usize) {
+    let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.30);
+    let rad = w.max(h) as f32 * 0.78;
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let t = clampf(sqrt(dx * dx + dy * dy) / rad, 0.0, 1.0);
+            let (a, b) = if t < VIGNETTE[1].0 { (&VIGNETTE[0], &VIGNETTE[1]) } else { (&VIGNETTE[1], &VIGNETTE[2]) };
+            let k = (t - a.0) / (b.0 - a.0);
+            let v = |i: usize| a.1[i] + (b.1[i] - a.1[i]) * k;
+            let al = v(0) / 255.0;
+            let p = &mut px[y * w + x];
+            let mix = |sh: u32, i: usize| -> u32 { (((*p >> sh) & 255) as f32 * (1.0 - al) + v(i) * al + 0.5) as u32 };
+            *p = 0xFF00_0000 | (mix(16, 1) << 16) | (mix(8, 2) << 8) | mix(0, 3);
+        }
+    }
+}
+
 /// Average `src` (tightly described by stride, in RGBA byte order) down to `fw` x `fh` ARGB.
 fn downsample(src: &[u8], w: usize, h: usize, stride: usize, dst: &mut [u32], fw: usize, fh: usize) {
     for oy in 0..fh {
@@ -1859,6 +1886,7 @@ pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeFrostBuffer(
     }
     let mut tmp = [0u32; FROST_MAX];
     frost(&mut px[..n], fw as usize, fh as usize, radius as usize, &mut tmp[..n]);
+    vignette(&mut px[..n], fw as usize, fh as usize);
     let set: unsafe extern "C" fn(Env, Obj, i32, i32, *const u32) = vt(env, SET_INT_ARRAY_REGION);
     set(env, out, 0, n as i32, px.as_ptr());
     1
@@ -2568,6 +2596,18 @@ mod tests {
         assert!(c > 60 && c < 255, "centre should soften: {c}");
         assert!(edge > 0 && edge < c, "light should bleed past the block: {edge}");
         assert_eq!(far, 0);
+    }
+
+    #[test]
+    fn vignette_darkens_outwards_and_stays_opaque() {
+        let (w, h) = (68usize, 151usize);
+        let mut px = [0xFFFFFFFFu32; 68 * 151];
+        vignette(&mut px, w, h);
+        assert!(px.iter().all(|p| p >> 24 == 0xFF));
+        let red = |x: usize, y: usize| (px[y * w + x] >> 16) & 255;
+        let mid = red(34, 45); // 0x54 of 0x0E over white
+        assert!((mid as i32 - 176).abs() <= 2, "centre: {mid}");
+        assert!(red(34, 100) < mid && red(34, 150) < red(34, 100) && red(34, 150) > 90);
     }
 
     #[test]

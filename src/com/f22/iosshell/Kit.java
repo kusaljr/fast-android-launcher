@@ -25,7 +25,6 @@ import android.text.TextPaint;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Choreographer;
-import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -334,15 +333,7 @@ abstract class AppAct extends Activity {
         w.setBackgroundDrawable(new ColorDrawable(T.bg));
         WindowManager.LayoutParams lp = w.getAttributes();
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        Display disp = getDisplay();
-        if (disp != null) {
-            Display.Mode best = disp.getMode();
-            for (Display.Mode m : disp.getSupportedModes()) {
-                if (m.getPhysicalWidth() == best.getPhysicalWidth() && m.getPhysicalHeight() == best.getPhysicalHeight()
-                        && m.getRefreshRate() > best.getRefreshRate()) best = m;
-            }
-            lp.preferredDisplayModeId = best.getModeId();
-        }
+        lp.preferredDisplayModeId = U.fastest(getDisplay());
         w.setAttributes(lp);
         WindowInsetsController ic = w.getDecorView().getWindowInsetsController();
         if (ic != null) {

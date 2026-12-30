@@ -95,7 +95,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     private final float[] o = new float[Core.OUT_LEN];
     private float[] info = new float[16];
     private int W, H;
-    private final Paint pBack = new Paint(), pBackF = new Paint(), pFrost = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint pBack = new Paint(), pFrost = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF full = new RectF();
     private Bitmap frost;
     private float frostA;
@@ -438,6 +438,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         }
         if (frost != null && frost != b) frost.recycle();
         frost = b;
+        if (b != null) b.setHasAlpha(false); // nothing to blend: the cheapest full-screen quad there is
         back.invalidate();
         kick();
     }
@@ -447,12 +448,9 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         H = h;
         info = inf;
         full.set(0, 0, w, h);
-        // Plain scrim (no frost available) and the lighter vignette that sits on the frost.
+        // Plain scrim, for when there is no frost. The frost brings its own vignette (Rust).
         pBack.setShader(new RadialGradient(w * 0.5f, h * 0.30f, Math.max(w, h) * 0.78f,
                 new int[] {0xC8101526, 0xD6080A10, 0xE8040508}, new float[] {0f, 0.55f, 1f},
-                Shader.TileMode.CLAMP));
-        pBackF.setShader(new RadialGradient(w * 0.5f, h * 0.30f, Math.max(w, h) * 0.78f,
-                new int[] {0x540E1322, 0x70080A12, 0x98040508}, new float[] {0f, 0.55f, 1f},
                 Shader.TileMode.CLAMP));
         for (N n : ShellNotifications.all) n.laid = false;
         if (started) rebuild(false);
@@ -871,7 +869,8 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 break;
             case Core.CELL:
                 head(Glass.I_CELL, Glass.GREEN, Glass.WHITE, cellOn, "Mobile Data", cellOn ? "On" : "Off");
-                link("Internet Panel", new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
+                if (!air && HelperLink.ready()) row(cellOn ? "Turn Mobile Data Off" : "Turn Mobile Data On", A_TAP, false);
+                link("Choose Network", new Intent(ctx, NetworkActivity.class));
                 link("Mobile Networks", new Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS));
                 link("Data Usage", new Intent(Settings.ACTION_DATA_USAGE_SETTINGS));
                 break;
@@ -879,7 +878,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 head(Glass.I_WIFI, Glass.BLUE, Glass.WHITE, wifiOn, "Wi-Fi",
                         !wifiOn ? "Off" : onWifi() ? "Connected" : "Not Connected");
                 row(wifiOn ? "Turn Wi-Fi Off" : "Turn Wi-Fi On", A_TAP, false);
-                link("Choose Network", new Intent(Settings.Panel.ACTION_WIFI));
+                link("Choose Network", new Intent(ctx, NetworkActivity.class));
                 link("Wi-Fi Settings", new Intent(Settings.ACTION_WIFI_SETTINGS));
                 break;
             case Core.BT: {
@@ -1095,7 +1094,14 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 launch(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS));
                 break;
             case Core.CELL:
-                launch(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
+                // The helper switches it (see HelperLink); without one, the glass says what is missing.
+                if (air || !HelperLink.data(!cellOn)) {
+                    launch(new Intent(ctx, NetworkActivity.class));
+                    break;
+                }
+                cellOn = !cellOn;
+                Core.nativeSetActive(Core.CELL, cellOn ? 1 : 0, 0);
+                main.postDelayed(this::recheck, 1500); // what came of it
                 break;
             case Core.WIFI: {
                 // A real toggle: allowed for apps that target API 28 or lower.
@@ -1104,7 +1110,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                     if (wifi != null) ok = wifi.setWifiEnabled(!wifi.isWifiEnabled());
                 } catch (Throwable ignored) {
                 }
-                if (!ok) launch(new Intent(Settings.Panel.ACTION_WIFI));
+                if (!ok) launch(new Intent(ctx, NetworkActivity.class));
                 break;
             }
             case Core.BT: {
@@ -1202,8 +1208,15 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         launch(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.getPackageName())));
     }
 
+    private void recheck() {
+        if (started) refresh(false);
+    }
+
     private boolean launch(Intent i) {
         try {
+            if (i.getComponent() != null && NetworkActivity.class.getName().equals(i.getComponent().getClassName())) {
+                NetworkActivity.behind(frost); // it goes on where this glass leaves off
+            }
             ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Core.nativeClose(0);
             return true;
@@ -1565,8 +1578,6 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             int fa = (int) (255 * frostA);
             pFrost.setAlpha(fa);
             c.drawBitmap(frost, null, full, pFrost);
-            pBackF.setAlpha(fa);
-            c.drawRect(full, pBackF);
             if (fa < 255) {
                 pBack.setAlpha(255 - fa);
                 c.drawRect(full, pBack);

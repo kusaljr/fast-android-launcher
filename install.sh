@@ -13,6 +13,9 @@ adb shell "
 cmd package compile -m speed -f $P
 pm grant $P android.permission.READ_EXTERNAL_STORAGE
 pm grant $P android.permission.READ_MEDIA_IMAGES
+# The list of nearby Wi-Fi networks counts as a location.
+pm grant $P android.permission.ACCESS_COARSE_LOCATION
+pm grant $P android.permission.ACCESS_FINE_LOCATION
 appops set $P WRITE_SETTINGS allow
 appops set $P SYSTEM_ALERT_WINDOW allow
 appops set $P RUN_ANY_IN_BACKGROUND allow
@@ -32,11 +35,8 @@ done
 appops set $P SCHEDULE_EXACT_ALARM allow
 appops set $P USE_FULL_SCREEN_INTENT allow 2>/dev/null
 cmd role add-role-holder android.app.role.DIALER $P
-# Hide the stock clock/icons/shade so the iOS status bar replaces them (resets on reboot;
-# never include 'home' or 'recents' here), then tell the app so it draws its own bar.
-cmd statusbar send-disable-flag statusbar-expansion clock system-icons notification-icons
-am start -n $P/.SettingsActivity --ez blocked true >/dev/null
-sleep 2
-input keyevent HOME
 "
+# The stock status bar and shade, and the mobile data switch: undone by every restart of the phone
+# (never add 'home' or 'recents' to the flags in there).
+./after-restart.sh
 echo "Installed. Restore the stock phone with ./restore.sh"

@@ -116,6 +116,14 @@ Runs host `cargo test` (80 Rust tests), compiles `libiosshell.so` (`aarch64-linu
 ```
 Installs `ios-shell.apk` via ADB, grants required runtime/special permissions (contacts/call log, storage, overlay, exact alarms), enables `ShellService` (Accessibility) and `ShellNotifications` (Notification Listener), sets the default Home & Dialer roles, and applies the status bar flags.
 
+### After every restart of the phone
+
+```bash
+./after-restart.sh
+```
+
+Android undoes two things at every restart: the stock status bar and shade come back, and the helper stops. With the phone unlocked and connected this hides the first and starts the second again. The helper (`rust_helper`, a Rust program of 0.7 MB in memory) runs as the ADB shell user and does one thing: it switches mobile data for Control Center, which Android does not let an app do. Only this app can reach it.
+
 ### Restore stock phone
 ```bash
 ./restore.sh

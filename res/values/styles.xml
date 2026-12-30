@@ -12,6 +12,17 @@
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>
+    <style name="AppGlass" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:colorAccent">#FF0A84FF</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
     <!-- Bundled apps. Clock and Calculator are dark in both appearances, as on iOS; Phone and Notes
          follow the system (values-night overrides them). -->
     <style name="AppDark" parent="@android:style/Theme.Material.NoActionBar">

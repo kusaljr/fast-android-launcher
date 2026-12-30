@@ -40,6 +40,13 @@ echo "==> [2/8] Rust core (aarch64-linux-android, no_std, opt-level=3, LTO)"
 SO=rust_core/target/aarch64-linux-android/release/$LIB
 cp "$SO" build/apk/lib/arm64-v8a/$LIB
 
+# Not part of the APK: after-restart.sh puts it on the phone and starts it as the shell user.
+( cd rust_helper && { [ "${SKIP_TESTS:-0}" = 1 ] || cargo test --quiet > "$OLDPWD/build/helper-test.log" 2>&1 \
+    || { cat "$OLDPWD/build/helper-test.log"; echo "Helper tests failed"; exit 1; }; } && \
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android33-clang" \
+  cargo build --release --target aarch64-linux-android --quiet )
+cp rust_helper/target/aarch64-linux-android/release/iosshell_helper iosshell_helper
+
 echo "==> [3/8] Resources (aapt2)"
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/base.apk -I "$PLATFORM" --manifest AndroidManifest.xml \

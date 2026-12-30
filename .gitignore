@@ -1,10 +1,12 @@
 # Android build output
 /build/
 /ios-shell.apk
+/iosshell_helper
 /debug.keystore
 
 # Rust build output
 /rust_core/target/
+/rust_helper/target/
 
 # macOS metadata
 .DS_Store

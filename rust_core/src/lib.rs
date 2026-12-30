@@ -15,6 +15,7 @@ mod home;
 mod island;
 mod lock;
 mod land;
+mod net;
 mod reveal;
 mod shade;
 mod sky;

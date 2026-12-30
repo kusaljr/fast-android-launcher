@@ -1,0 +1,15 @@
+[package]
+name = "iosshell-helper"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "iosshell_helper"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

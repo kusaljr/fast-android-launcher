@@ -27,6 +27,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android counts the list of nearby Wi-Fi networks as a location. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Phone: contacts, the call log, placing and answering calls as the default dialer. -->
@@ -97,6 +100,26 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Wi-Fi networks and mobile data, on glass, from Control Center. -->
+        <activity
+            android:name=".NetworkActivity"
+            android:exported="false"
+            android:taskAffinity="com.f22.iosshell.network"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:theme="@style/AppGlass" />
+
+        <!-- Where the helper that switches mobile data introduces itself: the shell user only. -->
+        <provider
+            android:name=".HelperLink"
+            android:authorities="com.f22.iosshell.helper"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
 
         <!-- Deliberately not excludeFromRecents: Android destroys such a task the moment anything
              covers it (camera, alarm), which would uncover the stock lockscreen afterwards. It
