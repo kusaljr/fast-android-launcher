@@ -57,7 +57,7 @@ public final class NotesActivity extends AppAct {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("notes", 0);
-        store = new NoteStore(this);
+        store = NoteStore.of(this);
         store.load();
         pushNow(new NotesPage(this, FOLDERS));
         pushNow(new NotesPage(this, ALL));
@@ -185,11 +185,17 @@ final class Folder {
  * so typing never waits on fsync.
  */
 final class NoteStore extends SQLiteOpenHelper {
+    private static NoteStore shared;
     final ArrayList<Note> notes = new ArrayList<>();
     final ArrayList<Folder> folders = new ArrayList<>();
     private final Handler io;
 
-    NoteStore(Context c) {
+    static NoteStore of(Context c) {
+        if (shared == null) shared = new NoteStore(c);
+        return shared;
+    }
+
+    private NoteStore(Context c) {
         super(c.getApplicationContext(), "notes.db", null, 1);
         HandlerThread t = new HandlerThread("notes-io");
         t.start();

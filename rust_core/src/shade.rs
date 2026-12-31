@@ -987,11 +987,13 @@ impl Engine {
             let mut found = false;
             if animate {
                 for j in 0..old_n {
-                    if old[j].id == ids[i] && old[j].state == 0 {
+                    if old[j].id == ids[i] {
                         c.y = old[j].y;
                         c.dx = old[j].dx;
                         c.alpha = old[j].alpha;
                         c.press = old[j].press;
+                        c.state = old[j].state;
+                        c.delay = old[j].delay;
                         found = true;
                         break;
                     }
@@ -1001,9 +1003,11 @@ impl Engine {
                 c.y.snap(y);
                 c.alpha = if animate { Sp { x: 0.0, v: 0.0, t: 1.0 } } else { SP1 };
             }
-            c.y.t = y;
+            if c.state == 0 {
+                c.y.t = y;
+                y += hs[i] + g;
+            }
             self.cards[i] = c;
-            y += hs[i] + g;
         }
         self.n = n;
         self.dirty = true;
@@ -2545,6 +2549,44 @@ mod tests {
         run(&mut e, &mut ns, 900);
         assert_eq!(e.dq_n, 1);
         assert_eq!(e.dq[0], 33);
+    }
+
+    #[test]
+    fn clear_all_survives_rebuild_without_flickering_remaining_cards() {
+        let mut e = fresh();
+        let mut ns = 0i64;
+        e.set_cards(3, &[1, 2, 3], &[100.0, 100.0, 100.0], &[1, 1, 1], false);
+        e.page.snap(0.0);
+        e.progress.snap(1.0);
+        run(&mut e, &mut ns, 10);
+        e.clear_all();
+        // Step until the first card finishes flying off and triggers F_DISMISS.
+        let mut out = [0f32; OUT_LEN];
+        let mut dismissed_first = false;
+        for _ in 0..100 {
+            ns += 11_111_111;
+            let fl = e.frame(ns, &mut out);
+            if fl & F_DISMISS != 0 {
+                assert_eq!(e.dq_n, 1);
+                assert_eq!(e.dq[0], 1);
+                e.dq_n = 0;
+                dismissed_first = true;
+                break;
+            }
+        }
+        assert!(dismissed_first);
+        // Java removes card 1 and calls set_cards([2, 3], animate=true) while 2 & 3 are still flying off.
+        let dx2_before = e.cards[1].dx.x;
+        e.set_cards(2, &[2, 3], &[100.0, 100.0], &[1, 1], true);
+        assert_eq!(e.cards[0].state, 1, "card 2 must keep dismissing instead of resetting");
+        assert_eq!(e.cards[1].state, 1, "card 3 must keep dismissing instead of resetting");
+        assert!((e.cards[0].dx.x - dx2_before).abs() < 0.01);
+        // Zero-dt resync writes the new indices cleanly into out[].
+        e.frame(ns, &mut out);
+        assert!((out[CARD_BASE] - (e.card_x + dx2_before)).abs() < 0.01);
+        // Remaining cards finish dismissing cleanly.
+        run(&mut e, &mut ns, 900);
+        assert_eq!(e.dq_n, 2);
     }
 
     #[test]

@@ -490,12 +490,14 @@ public final class HomeActivity extends Activity {
         c.drawLine(cx - U.dp(4.6f), cy, cx + U.dp(4.6f), cy, U.stroke);
     }
 
+    private static final Calendar CLOCK_CAL = Calendar.getInstance();
+
     /** Live hour, minute and second hands over the cached Clock icon dial. */
     private static void drawClockHands(Canvas c, float cx, float cy, float r, boolean dimmed) {
-        Calendar now = Calendar.getInstance();
-        float sec = now.get(Calendar.SECOND);
-        float min = now.get(Calendar.MINUTE) + sec / 60f;
-        float hr = (now.get(Calendar.HOUR_OF_DAY) % 12) + min / 60f;
+        CLOCK_CAL.setTimeInMillis(System.currentTimeMillis());
+        float sec = CLOCK_CAL.get(Calendar.SECOND);
+        float min = CLOCK_CAL.get(Calendar.MINUTE) + sec / 60f;
+        float hr = (CLOCK_CAL.get(Calendar.HOUR_OF_DAY) % 12) + min / 60f;
         int ink = dimmed ? 0xFF121214 : 0xFF1C1C1E;
         int orange = dimmed ? 0xFFA86200 : 0xFFFF9500;
         int pin = dimmed ? 0xFFA8A8A8 : 0xFFFFFFFF;

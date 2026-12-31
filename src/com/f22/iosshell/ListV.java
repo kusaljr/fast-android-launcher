@@ -386,10 +386,9 @@ final class ListV extends View implements Choreographer.FrameCallback {
             for (int i = 0; i < len; i++) c.drawText(index, i, i + 1, w - 9 * d, y0 + ch * (i + 0.78f), Ui.tp);
             if (scrubbing && scrubAt >= 0 && scrubAt < len) {
                 float cy = U.clamp(scrubY, y0, y0 + ch * len), r = 28 * d, cx = w - 64 * d;
+                Ui.shadow(c, cx - r, cy - r, cx + r, cy + r, 14 * d, 3 * d, 4 * d, 0.22f);
                 Ui.fill.setColor(T.dark ? 0xF03A3A3C : 0xF0FFFFFF);
-                Ui.fill.setShadowLayer(10 * d, 0, 3 * d, 0x40000000);
                 c.drawRoundRect(cx - r, cy - r, cx + r, cy + r, 14 * d, 14 * d, Ui.fill);
-                Ui.fill.clearShadowLayer();
                 Ui.font(30, U.semi, T.blue, Paint.Align.CENTER);
                 c.drawText(index, scrubAt, scrubAt + 1, cx, cy + 11 * d, Ui.tp);
             }

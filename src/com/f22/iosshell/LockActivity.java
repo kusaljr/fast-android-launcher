@@ -54,6 +54,8 @@ public final class LockActivity extends Activity
     static final String EXTRA_PREVIEW = "preview";
     /** Set when we put ourselves back after a Home gesture: go straight to the system PIN prompt. */
     private static final String EXTRA_UNLOCK = "unlock";
+    /** Lock Screen auto-sleep timeout when untouched (matches stock iOS / Samsung keyguard). */
+    private static final long LOCK_SLEEP_MS = 10_000L;
 
     private static volatile WeakReference<LockActivity> sCurrent = new WeakReference<>(null);
     /** Between onStart and onStop: the shell's overlays and GPU trim keep clear of it. */
@@ -276,19 +278,21 @@ public final class LockActivity extends Activity
     }
 
     private void resolveTorchCamera() {
+        mCameraManager = U.cameraManager(this);
+        mTorchCameraId = U.torchId();
+        if (mTorchCameraId == null) {
+            U.torchIdAsync(this, () -> {
+                if (isFinishing() || isDestroyed()) return;
+                mTorchCameraId = U.torchId();
+                registerTorch();
+            });
+        }
+    }
+
+    private void registerTorch() {
+        if (mCameraManager == null || mTorchCameraId == null || !showing) return;
         try {
-            mCameraManager = (CameraManager) getSystemService(CAMERA_SERVICE);
-            if (mCameraManager == null) return;
-            for (String id : mCameraManager.getCameraIdList()) {
-                CameraCharacteristics cc = mCameraManager.getCameraCharacteristics(id);
-                Boolean hasFlash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
-                Integer lens = cc.get(CameraCharacteristics.LENS_FACING);
-                if (Boolean.TRUE.equals(hasFlash)
-                        && lens != null && lens == CameraCharacteristics.LENS_FACING_BACK) {
-                    mTorchCameraId = id;
-                    return;
-                }
-            }
+            mCameraManager.registerTorchCallback(mTorchCallback, null);
         } catch (Throwable ignored) {}
     }
 
@@ -303,11 +307,7 @@ public final class LockActivity extends Activity
             if (LockController.isCameraFromLock()) mView.prepareEntrance();
             mView.refreshLook(); // a wallpaper set while no broadcast could reach us
         }
-        if (mCameraManager != null) {
-            try {
-                mCameraManager.registerTorchCallback(mTorchCallback, null);
-            } catch (Throwable ignored) {}
-        }
+        registerTorch();
     }
 
     @Override
@@ -339,11 +339,41 @@ public final class LockActivity extends Activity
             refreshCellular();
             mView.setNotifications(ShellNotifications.getSnapshot());
         }
+        resetSleepTimer();
     }
 
     private final Runnable mEnter = () -> {
         if (mView != null) mView.enter();
     };
+
+    private final Runnable mAutoSleep = this::autoSleep;
+
+    private void autoSleep() {
+        if (!mResumed || mPreviewMode || mSheetOn || isFinishing() || isDestroyed()) return;
+        if (!isKeyguardLocked()) return;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm != null && pm.isInteractive()) {
+            ShellService.lockScreen();
+        }
+    }
+
+    private void resetSleepTimer() {
+        if (mView == null) return;
+        mView.removeCallbacks(mAutoSleep);
+        if (mResumed && !mPreviewMode && !mSheetOn) {
+            mView.postDelayed(mAutoSleep, LOCK_SLEEP_MS);
+        }
+    }
+
+    private void cancelSleepTimer() {
+        if (mView != null) mView.removeCallbacks(mAutoSleep);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        resetSleepTimer();
+        return super.dispatchTouchEvent(ev);
+    }
 
     @Override
     public void onEnterAnimationComplete() {
@@ -353,6 +383,7 @@ public final class LockActivity extends Activity
 
     @Override
     protected void onPause() {
+        cancelSleepTimer();
         mView.removeCallbacks(mEnter);
         mResumed = false;
         reclaimFromHome();
@@ -463,6 +494,7 @@ public final class LockActivity extends Activity
     private void unlockThen(final Runnable then) {
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         if (km != null && km.isKeyguardLocked()) {
+            cancelSleepTimer();
             km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
                 @Override
                 public void onDismissSucceeded() {
@@ -475,6 +507,7 @@ public final class LockActivity extends Activity
                     if (mView != null) {
                         mView.resetUnlockState();
                     }
+                    resetSleepTimer();
                 }
 
                 @Override
@@ -482,6 +515,7 @@ public final class LockActivity extends Activity
                     // Finishing while still locked would uncover the stock lockscreen.
                     if (isKeyguardLocked()) {
                         if (mView != null) mView.resetUnlockState();
+                        resetSleepTimer();
                     } else {
                         finishCleanly();
                     }
@@ -663,6 +697,7 @@ public final class LockActivity extends Activity
         try {
             getWindowManager().addView(mSheet, lp);
             mSheetOn = true;
+            cancelSleepTimer();
         } catch (RuntimeException e) {
             Log.w("IosLock", "Control Center window refused", e);
         }
@@ -735,6 +770,7 @@ public final class LockActivity extends Activity
         } catch (RuntimeException e) {
             Log.w("IosLock", "Control Center window already gone", e);
         }
+        resetSleepTimer();
     }
 
     /** Closes without animation and frees the sheet. */

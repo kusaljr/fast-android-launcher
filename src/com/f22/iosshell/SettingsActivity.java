@@ -103,6 +103,7 @@ public final class SettingsActivity extends Activity {
         if (i.hasExtra("blocked")) applied(i.getBooleanExtra("blocked", false));
         if (i.hasExtra("lock")) LockController.setEnabled(this, i.getBooleanExtra("lock", true));
         if (i.hasExtra("shade")) ShellService.setShade(this, i.getBooleanExtra("shade", true));
+        if (i.hasExtra("record")) CallRecorder.setAuto(this, i.getBooleanExtra("record", true));
         final String open = i.getStringExtra("open");
         if (open != null) view.postDelayed(() -> preview(open), 350);
         view.refresh();
@@ -185,17 +186,19 @@ public final class SettingsActivity extends Activity {
     // ───────────────────────── view ─────────────────────────
 
     static final class Panel extends View implements Choreographer.FrameCallback {
-        // Rows 0-3 are switches, 4-7 previews (two per line), 8-13 permission status.
-        private static final int SW = 4, PV = 4, ST = 6, ROWS = SW + PV + ST;
+        // Rows 0-4 are switches, 5-8 previews (two per line), 9-15 permission status.
+        private static final int SW = 5, PV = 4, ST = 7, ROWS = SW + PV + ST;
         private static final String[] TITLE = {"Lock Screen", "Liquid Glass Shade", "iOS Status Bar", "Private Mode",
+                "Auto-Record Calls",
                 "Control Center", "Notification Center", "Lock Screen", "App Switcher",
                 "Accessibility Service", "Notification Listener", "Write Settings", "Do Not Disturb Access",
-                "Display Over Other Apps", "Default Home App"};
+                "Display Over Other Apps", "Default Home App", "Microphone Access"};
         private static final String[] SUB = {"Shown over the stock keyguard", "Edge pull-downs and the split shade",
                 "Hides the stock icons · ADB / Shizuku", "Notifications hide the sender and message",
+                "Save calls automatically to Recordings",
                 "top-right", "top-left", "preview", "bottom swipe",
                 "Shade, status bar, App Switcher", "Live notifications + media", "Brightness & rotation lock",
-                "Focus toggle", "Lets the Lock Screen open", "Home Screen"};
+                "Focus toggle", "Lets the Lock Screen open", "Home Screen", "Automatic & manual call recording"};
         private static final String[] WHAT = {"cc", "nc", "lock", "recents"};
 
         private final SettingsActivity act;
@@ -225,6 +228,7 @@ public final class SettingsActivity extends Activity {
             on[2] = act.prefs.getBoolean("blocked", false)
                     && Math.abs(act.prefs.getLong("boot", -9) - ShellService.bootStamp()) <= 2;
             on[3] = ShellNotifications.isPrivate(act);
+            on[4] = CallRecorder.isAuto(act);
             ok[0] = ShellService.inst != null || act.secureHas("enabled_accessibility_services");
             ok[1] = act.secureHas("enabled_notification_listeners");
             ok[2] = Settings.System.canWrite(act);
@@ -233,6 +237,7 @@ public final class SettingsActivity extends Activity {
             ok[4] = Settings.canDrawOverlays(act);
             RoleManager rm = act.getSystemService(RoleManager.class);
             ok[5] = rm != null && rm.isRoleHeld(RoleManager.ROLE_HOME);
+            ok[6] = CallRecorder.hasPerm(act);
             kick();
             invalidate();
         }
@@ -328,12 +333,27 @@ public final class SettingsActivity extends Activity {
                 case 1: ShellService.setShade(act, !on[1]); break;
                 case 2: act.setBlocked(!on[2]); break;
                 case 3: ShellNotifications.setPrivate(act, !on[3]); break;
-                case 8: act.go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); break;
-                case 9: act.go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); break;
-                case 10: act.go(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse(pkg))); break;
-                case 11: act.go(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); break;
-                case 12: act.go(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse(pkg))); break;
-                case 13: act.go(new Intent(Settings.ACTION_HOME_SETTINGS)); break;
+                case 4:
+                    if (!on[4] && !CallRecorder.hasPerm(act)) {
+                        act.requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO,
+                                android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
+                    }
+                    CallRecorder.setAuto(act, !on[4]);
+                    break;
+                case 9: act.go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); break;
+                case 10: act.go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); break;
+                case 11: act.go(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse(pkg))); break;
+                case 12: act.go(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); break;
+                case 13: act.go(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse(pkg))); break;
+                case 14: act.go(new Intent(Settings.ACTION_HOME_SETTINGS)); break;
+                case 15:
+                    if (!CallRecorder.hasPerm(act)) {
+                        act.requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO,
+                                android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
+                    } else {
+                        act.go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse(pkg)));
+                    }
+                    break;
                 default:
                     // Something is about to cover this screen: be still under it, or every frame
                     // of its entrance has two full screens to draw.

@@ -136,8 +136,10 @@ pub(crate) fn superellipse(a: f32, e: f32) -> (f32, f32) {
 
 /// One sliding-window box pass over `lines` lines of `n` opaque pixels, edges clamped.
 /// `stride` is the distance between pixels of a line, `line_stride` between lines.
+/// Uses exact fixed-point reciprocal multiplication instead of per-pixel hardware integer division.
 pub(crate) fn box_pass(src: &[u32], dst: &mut [u32], n: usize, stride: usize, lines: usize, line_stride: usize, r: usize) {
-    let win = (2 * r + 1) as u32;
+    let win = (2 * r + 1) as u64;
+    let inv = ((1u64 << 24) + win - 1) / win;
     for l in 0..lines {
         let base = l * line_stride;
         let at = |i: isize| -> u32 {
@@ -152,7 +154,10 @@ pub(crate) fn box_pass(src: &[u32], dst: &mut [u32], n: usize, stride: usize, li
             sb += p & 255;
         }
         for i in 0..n {
-            dst[base + i * stride] = 0xFF00_0000 | ((sr / win) << 16) | ((sg / win) << 8) | (sb / win);
+            let rr = ((sr as u64 * inv) >> 24) as u32;
+            let gg = ((sg as u64 * inv) >> 24) as u32;
+            let bb = ((sb as u64 * inv) >> 24) as u32;
+            dst[base + i * stride] = 0xFF00_0000 | (rr << 16) | (gg << 8) | bb;
             let o = at(i as isize - r as isize);
             let a = at(i as isize + r as isize + 1);
             sr = sr + ((a >> 16) & 255) - ((o >> 16) & 255);
@@ -162,11 +167,56 @@ pub(crate) fn box_pass(src: &[u32], dst: &mut [u32], n: usize, stride: usize, li
     }
 }
 
+/// Cache-friendly vertical sliding-window pass: processes 8 columns in lockstep in row-major
+/// order so every read/write hits sequential cache lines instead of striding across `w` pixels.
+fn box_pass_v(src: &[u32], dst: &mut [u32], w: usize, h: usize, r: usize) {
+    let win = (2 * r + 1) as u64;
+    let inv = ((1u64 << 24) + win - 1) / win;
+    let mut x0 = 0;
+    while x0 + 8 <= w {
+        let mut sr = [0u32; 8];
+        let mut sg = [0u32; 8];
+        let mut sb = [0u32; 8];
+        for k in -(r as isize)..=(r as isize) {
+            let y = if k < 0 { 0 } else if k as usize >= h { h - 1 } else { k as usize };
+            let row = y * w + x0;
+            for j in 0..8 {
+                let p = src[row + j];
+                sr[j] += (p >> 16) & 255;
+                sg[j] += (p >> 8) & 255;
+                sb[j] += p & 255;
+            }
+        }
+        for y in 0..h {
+            let dst_row = y * w + x0;
+            let yo = if y < r { 0 } else { y - r };
+            let ya = if y + r + 1 >= h { h - 1 } else { y + r + 1 };
+            let ro = yo * w + x0;
+            let ra = ya * w + x0;
+            for j in 0..8 {
+                let rr = ((sr[j] as u64 * inv) >> 24) as u32;
+                let gg = ((sg[j] as u64 * inv) >> 24) as u32;
+                let bb = ((sb[j] as u64 * inv) >> 24) as u32;
+                dst[dst_row + j] = 0xFF00_0000 | (rr << 16) | (gg << 8) | bb;
+                let o = src[ro + j];
+                let a = src[ra + j];
+                sr[j] = sr[j] + ((a >> 16) & 255) - ((o >> 16) & 255);
+                sg[j] = sg[j] + ((a >> 8) & 255) - ((o >> 8) & 255);
+                sb[j] = sb[j] + (a & 255) - (o & 255);
+            }
+        }
+        x0 += 8;
+    }
+    if x0 < w {
+        box_pass(&src[x0..], &mut dst[x0..], h, w, w - x0, 1, r);
+    }
+}
+
 /// Three horizontal + vertical box passes: a close Gaussian, in place (`tmp` is scratch).
 pub(crate) fn blur3(px: &mut [u32], tmp: &mut [u32], w: usize, h: usize, r: usize) {
     for _ in 0..3 {
         box_pass(px, tmp, w, 1, h, w, r);
-        box_pass(tmp, px, h, w, w, 1, r);
+        box_pass_v(tmp, px, w, h, r);
     }
 }
 
@@ -298,4 +348,33 @@ const M_PURGE: i32 = -101;
 pub unsafe extern "C" fn Java_com_f22_iosshell_Core_nativeTrim(_env: Env, _c: Obj) {
     #[cfg(target_os = "android")]
     mallopt(M_PURGE, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_pass_v_matches_reference_and_exact_division() {
+        for r in [1usize, 3, 5, 10, 16] {
+            let win = (2 * r + 1) as u64;
+            let inv = ((1u64 << 24) + win - 1) / win;
+            for sr in 0..=(255 * win) {
+                assert_eq!((sr * inv) >> 24, sr / win, "r={r} sr={sr}");
+            }
+        }
+        let (w, h, r) = (21usize, 19usize, 4usize);
+        let mut src = vec![0u32; w * h];
+        for (i, p) in src.iter_mut().enumerate() {
+            let rv = ((i * 73 + 19) & 255) as u32;
+            let gv = ((i * 131 + 7) & 255) as u32;
+            let bv = ((i * 29 + 91) & 255) as u32;
+            *p = 0xFF00_0000 | (rv << 16) | (gv << 8) | bv;
+        }
+        let mut a = vec![0u32; w * h];
+        let mut b = vec![0u32; w * h];
+        box_pass(&src, &mut a, h, w, w, 1, r);
+        box_pass_v(&src, &mut b, w, h, r);
+        assert_eq!(a, b);
+    }
 }

@@ -573,8 +573,10 @@ final class CallsPage extends Leaf {
         final Top.Btn b = top.right;
         b.off = true;
         top.invalidate();
-        Menu.open(a, new float[] {b.cx, top.cy(), 21 * U.d, 21 * U.d, 21 * U.d}, null, new String[] {"All Calls", "Missed", "Clear Recents"},
-                new int[] {missedOnly ? G.NONE : G.CHECK, missedOnly ? G.CHECK : G.NONE, G.TRASH}, -1, 2, this, () -> {
+        Menu.open(a, new float[] {b.cx, top.cy(), 21 * U.d, 21 * U.d, 21 * U.d}, null,
+                new String[] {"All Calls", "Missed", "Call Recordings", "Clear Recents"},
+                new int[] {missedOnly ? G.NONE : G.CHECK, missedOnly ? G.CHECK : G.NONE, G.VOICEMAIL, G.TRASH},
+                -1, 3, this, () -> {
                     b.off = false;
                     top.invalidate();
                 }, k -> {
@@ -582,6 +584,8 @@ final class CallsPage extends Leaf {
                         missedOnly = k == 1;
                         reload();
                         list.toTop();
+                    } else if (k == 2) {
+                        a.push(new RecordingsPage(a), false);
                     } else if (!a.recents.isEmpty()) {
                         Sheet.confirm(a, "Clear All Recents?", null, "Clear", true, () -> {
                             Tel.deleteCalls(a, null);

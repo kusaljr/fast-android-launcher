@@ -131,15 +131,27 @@ final class Ui {
         return o;
     }
 
+    /** Soft two-pass drop shadow without GPU Gaussian blur passes (safe for animating rects). */
+    static void shadow(Canvas c, float l, float t, float rt, float b, float rad, float dy, float spread, float alpha) {
+        if (alpha <= 0.01f) return;
+        float s1 = spread * 0.45f;
+        fill.setColor(0xFF000000);
+        fill.setAlpha(Math.round(alpha * 0.42f * 255));
+        c.drawRoundRect(l - spread, t + dy - spread * 0.6f, rt + spread, b + dy + spread, rad + spread, rad + spread, fill);
+        fill.setAlpha(Math.round(alpha * 0.58f * 255));
+        c.drawRoundRect(l - s1, t + dy * 0.6f - s1 * 0.4f, rt + s1, b + dy * 0.6f + s1, rad + s1, rad + s1, fill);
+    }
+
     /** The iOS switch, right edge at `right`, on-ness p in 0..1. */
     static void toggle(Canvas c, float right, float cy, float p) {
         float w = 51 * U.d, h = 31 * U.d, l = right - w, t = cy - h / 2;
         fill.setColor(mix(T.dark ? 0xFF39393D : 0xFFE9E9EA, T.green, p));
         c.drawRoundRect(l, t, right, t + h, h / 2, h / 2, fill);
+        float kx = l + h / 2 + (w - h) * U.clamp(p, 0, 1), kr = h / 2 - 2 * U.d;
+        fill.setColor(0x1E000000);
+        c.drawCircle(kx, cy + 1.4f * U.d, kr + 0.8f * U.d, fill);
         fill.setColor(0xFFFFFFFF);
-        fill.setShadowLayer(3 * U.d, 0, 2 * U.d, 0x30000000);
-        c.drawCircle(l + h / 2 + (w - h) * U.clamp(p, 0, 1), cy, h / 2 - 2 * U.d, fill);
-        fill.clearShadowLayer();
+        c.drawCircle(kx, cy, kr, fill);
     }
 
     /** Rounded rectangle whose top and bottom pairs of corners can be square (list groups). */
@@ -721,10 +733,9 @@ final class Bar extends FrameLayout {
             Ui.fill.setColor(T.fill);
             c.drawRoundRect(segL, cy - 16 * d, segL + sw, cy + 16 * d, 9 * d, 9 * d, Ui.fill);
             float px = segL + segP[0] * cw;
+            Ui.shadow(c, px + 2 * d, cy - 14 * d, px + cw - 2 * d, cy + 14 * d, 7 * d, d, 1.5f * d, 0.10f);
             Ui.fill.setColor(T.dark ? 0xFF636366 : 0xFFFFFFFF);
-            Ui.fill.setShadowLayer(3 * d, 0, d, 0x22000000);
             c.drawRoundRect(px + 2 * d, cy - 14 * d, px + cw - 2 * d, cy + 14 * d, 7 * d, 7 * d, Ui.fill);
-            Ui.fill.clearShadowLayer();
             for (int i = 0; i < seg.length; i++) {
                 Ui.font(13, i == segSel ? U.semi : U.medium, T.label, Paint.Align.CENTER);
                 c.drawText(seg[i], segL + cw * (i + 0.5f), cy + 4.6f * d, Ui.tp);
@@ -821,10 +832,9 @@ final class Tabs extends View {
     @Override
     protected void onDraw(Canvas c) {
         float d = U.d, l = 18 * d, r = getWidth() - 18 * d, t = 4 * d, b = 66 * d, rad = (b - t) / 2;
+        Ui.shadow(c, l, t, r, b, rad, 4 * d, 4 * d, T.dark ? 0.34f : 0.14f);
         Ui.fill.setColor(T.dark ? 0xF21C1C1E : 0xF2FFFFFF);
-        Ui.fill.setShadowLayer(12 * d, 0, 4 * d, T.dark ? 0x66000000 : 0x26000000);
         c.drawRoundRect(l, t, r, b, rad, rad, Ui.fill);
-        Ui.fill.clearShadowLayer();
         Ui.line.setStrokeWidth(Math.max(1, 0.8f * d));
         if (T.dark) {
             Ui.line.setColor(0xFFFFFFFF);

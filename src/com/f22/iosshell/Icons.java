@@ -44,12 +44,6 @@ final class Icons {
     private final int[] px;
     /** Source density: layers come out about 1.5x the drawn size, never more. */
     private final int dpi;
-    private int rendered;
-    /**
-     * Rendering an icon maps that app's whole resource table. Those tables are only weakly
-     * cached by the framework, so one collection after a batch hands tens of MB back.
-     */
-    private final Runnable release = () -> Runtime.getRuntime().gc();
 
     Icons(HomeActivity a, Handler bg, Handler ui) {
         this.a = a;
@@ -88,14 +82,11 @@ final class Icons {
         if (b == null && pending.add(app.key)) {
             bg.post(() -> {
                 final Bitmap r = render(app);
-                if (++rendered % 12 == 0) release.run();
                 ui.post(() -> {
                     pending.remove(app.key);
                     if (r != null) cache.put(app.key, r);
                     a.iconsChanged();
                     if (pending.isEmpty()) {
-                        bg.removeCallbacks(release);
-                        bg.postDelayed(release, 700);
                         a.iconsIdle();
                     }
                 });

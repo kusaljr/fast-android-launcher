@@ -41,7 +41,7 @@ final class NoteDock extends FrameLayout implements Choreographer.FrameCallback 
     private final float[] s = new float[Core.NOTE_BAR];
     private EditText field;
     boolean searching;
-    private boolean running, clear, riding;
+    private boolean running, clear, riding, behindDirty = true;
     private int insetB, hot = -1, down = -1;
     private long last;
 
@@ -175,7 +175,7 @@ final class NoteDock extends FrameLayout implements Choreographer.FrameCallback 
         last = t;
         running = Core.nativeNoteBar(5, dt, 0, s) != 0 && isAttachedToWindow();
         if (field != null) field.setTranslationX(s[O] - s[O + 2] - U.dp(14));
-        invalidate();
+        super.invalidate();
         if (running) Choreographer.getInstance().postFrameCallback(this);
     }
 
@@ -191,17 +191,22 @@ final class NoteDock extends FrameLayout implements Choreographer.FrameCallback 
     }
 
     @Override
+    public void invalidate() {
+        behindDirty = true;
+        super.invalidate();
+    }
+
+    @Override
     protected void onDraw(Canvas c) {
         float d = U.d, cx = s[O], cy = s[O + 1], hw = s[O + 2], hh = s[O + 3], bx = s[O + 5], br = s[O + 7];
         if (!T.dark) {
-            Ui.fill.setColor(0xFFF8F8FA);
-            Ui.fill.setShadowLayer(14 * d, 0, 5 * d, 0x2E000000);
-            c.drawRoundRect(cx - hw + d, cy - hh + d, cx + hw - d, cy + hh - d, hh, hh, Ui.fill);
-            if (br > 0) c.drawCircle(bx, cy, br - d, Ui.fill);
-            Ui.fill.clearShadowLayer();
+            Ui.shadow(c, cx - hw + d, cy - hh + d, cx + hw - d, cy + hh - d, hh, 4 * d, 4.5f * d, 0.14f);
+            if (br > 0) Ui.shadow(c, bx - br + d, cy - br + d, bx + br - d, cy + br - d, br, 4 * d, 4.5f * d, 0.14f);
         }
         glass.a(cx, cy, hw, hh, s[O + 4]).b(bx, cy, br, br, br, s[O + 10]);
-        glass.draw(c, getWidth(), getHeight(), 0, getTop() + getTranslationY(), host);
+        boolean dirty = behindDirty;
+        behindDirty = false;
+        glass.draw(c, getWidth(), getHeight(), 0, getTop() + getTranslationY(), host, dirty, false);
         int ink = T.dark ? 0xFFF2F2F7 : 0xFF1C1C1E;
         if (tools == null) {
             float l = cx - hw;

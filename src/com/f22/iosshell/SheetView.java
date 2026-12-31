@@ -102,7 +102,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     private boolean frostPending;
     /** The side to open once the frost is there, or -1. */
     private int opening = -1;
-    private long frostDeadline, lastNs;
+    private long frostDeadline, lastNs, frameNs;
     private boolean posted;
     // The liquid edge of the glass curtain, as two triangle grids computed in Rust.
     private static final int EV = Core.MESH_COLS * Core.MESH_ER, GV = Core.MESH_COLS * Core.MESH_GR;
@@ -298,7 +298,28 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
     private MediaController mc;
     private ComponentName listenerCn;
     private String torchId;
-    private boolean torchLooked, started;
+    private boolean started, torchReg, canWrite;
+    private volatile int pendingBright = -1, pendingVol = -1;
+    private final Runnable flushSliders = this::flushSliders;
+
+    private void flushSliders() {
+        int b = pendingBright;
+        if (b >= 0) {
+            pendingBright = -1;
+            try {
+                Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, b);
+            } catch (Throwable ignored) {
+            }
+        }
+        int v = pendingVol;
+        if (v >= 0) {
+            pendingVol = -1;
+            try {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     // notifications
     private final N[] cards = new N[Core.MAXN];
@@ -510,14 +531,15 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         super.onAttachedToWindow();
         started = true;
         if (am == null) {
-            am = ctx.getSystemService(AudioManager.class);
-            nm = ctx.getSystemService(NotificationManager.class);
-            cm = ctx.getSystemService(CameraManager.class);
-            wifi = ctx.getSystemService(WifiManager.class);
-            msm = ctx.getSystemService(MediaSessionManager.class);
-            BluetoothManager bm = ctx.getSystemService(BluetoothManager.class);
+            Context app = ctx.getApplicationContext();
+            am = app.getSystemService(AudioManager.class);
+            nm = app.getSystemService(NotificationManager.class);
+            cm = U.cameraManager(app);
+            wifi = app.getSystemService(WifiManager.class);
+            msm = app.getSystemService(MediaSessionManager.class);
+            BluetoothManager bm = app.getSystemService(BluetoothManager.class);
             bt = bm != null ? bm.getAdapter() : null;
-            listenerCn = new ComponentName(ctx, ShellNotifications.class);
+            listenerCn = new ComponentName(app, ShellNotifications.class);
             maxVol = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
         }
         boolean h24 = DateFormat.is24HourFormat(ctx);
@@ -539,26 +561,14 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         Intent sticky = ctx.registerReceiver(receiver, f);
         if (sticky != null && Intent.ACTION_BATTERY_CHANGED.equals(sticky.getAction())) battery(sticky);
 
-        if (!torchLooked) {
-            torchLooked = true;
-            try {
-                for (String id : cm.getCameraIdList()) {
-                    CameraCharacteristics cc = cm.getCameraCharacteristics(id);
-                    Boolean fl = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
-                    Integer face = cc.get(CameraCharacteristics.LENS_FACING);
-                    if (fl != null && fl && face != null && face == CameraCharacteristics.LENS_FACING_BACK) {
-                        torchId = id;
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        torchId = U.torchId();
         if (torchId != null) {
-            try {
-                cm.registerTorchCallback(torchCb, main);
-            } catch (Throwable ignored) {
-            }
+            registerTorch();
+        } else {
+            U.torchIdAsync(ctx, () -> {
+                torchId = U.torchId();
+                if (started && torchId != null) registerTorch();
+            });
         }
         try {
             msm.addOnActiveSessionsChangedListener(sessionsCb, listenerCn);
@@ -569,6 +579,8 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         lastB = -1;
         lastVol = -1;
         lastNs = 0;
+        frameNs = 0;
+        canWrite = Settings.System.canWrite(ctx);
         clock();
         refresh(true);
         pickSession();
@@ -596,9 +608,12 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             ctx.unregisterReceiver(receiver);
         } catch (Throwable ignored) {
         }
-        try {
-            cm.unregisterTorchCallback(torchCb);
-        } catch (Throwable ignored) {
+        if (torchReg) {
+            torchReg = false;
+            try {
+                cm.unregisterTorchCallback(torchCb);
+            } catch (Throwable ignored) {
+            }
         }
         try {
             msm.removeOnActiveSessionsChangedListener(sessionsCb);
@@ -640,6 +655,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             Core.nativeOpen(opening);
             opening = -1;
         }
+        frameNs = ns;
         int fl = Core.nativeFrame(ns, o);
         if ((fl & Core.F_DISMISS) != 0) {
             int n = Core.nativePollDismiss(dq);
@@ -652,6 +668,8 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 }
             }
             rebuild(true);
+            // Re-sync o[] at dt=0 so drawNC() never renders the shifted cards[] at the old indices.
+            fl |= Core.nativeFrame(ns, o);
         }
         if ((fl & Core.F_CLOSED) != 0) {
             host.detachSheet();
@@ -870,7 +888,6 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             case Core.CELL:
                 head(Glass.I_CELL, Glass.GREEN, Glass.WHITE, cellOn, "Mobile Data", cellOn ? "On" : "Off");
                 if (!air && HelperLink.ready()) row(cellOn ? "Turn Mobile Data Off" : "Turn Mobile Data On", A_TAP, false);
-                link("Choose Network", new Intent(ctx, NetworkActivity.class));
                 link("Mobile Networks", new Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS));
                 link("Data Usage", new Intent(Settings.ACTION_DATA_USAGE_SETTINGS));
                 break;
@@ -878,7 +895,6 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 head(Glass.I_WIFI, Glass.BLUE, Glass.WHITE, wifiOn, "Wi-Fi",
                         !wifiOn ? "Off" : onWifi() ? "Connected" : "Not Connected");
                 row(wifiOn ? "Turn Wi-Fi Off" : "Turn Wi-Fi On", A_TAP, false);
-                link("Choose Network", new Intent(ctx, NetworkActivity.class));
                 link("Wi-Fi Settings", new Intent(Settings.ACTION_WIFI_SETTINGS));
                 break;
             case Core.BT: {
@@ -1094,9 +1110,9 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                 launch(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS));
                 break;
             case Core.CELL:
-                // The helper switches it (see HelperLink); without one, the glass says what is missing.
+                // The helper switches it (see HelperLink); without one, open system network settings.
                 if (air || !HelperLink.data(!cellOn)) {
-                    launch(new Intent(ctx, NetworkActivity.class));
+                    launch(new Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS));
                     break;
                 }
                 cellOn = !cellOn;
@@ -1110,7 +1126,7 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
                     if (wifi != null) ok = wifi.setWifiEnabled(!wifi.isWifiEnabled());
                 } catch (Throwable ignored) {
                 }
-                if (!ok) launch(new Intent(ctx, NetworkActivity.class));
+                if (!ok) launch(new Intent(Settings.ACTION_WIFI_SETTINGS));
                 break;
             }
             case Core.BT: {
@@ -1214,9 +1230,6 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
 
     private boolean launch(Intent i) {
         try {
-            if (i.getComponent() != null && NetworkActivity.class.getName().equals(i.getComponent().getClassName())) {
-                NetworkActivity.behind(frost); // it goes on where this glass leaves off
-            }
             ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Core.nativeClose(0);
             return true;
@@ -1253,25 +1266,38 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
         am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
     }
 
+    private void registerTorch() {
+        if (torchReg || cm == null || torchId == null) return;
+        try {
+            cm.registerTorchCallback(torchCb, main);
+            torchReg = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void slide(int s, float v, boolean end) {
         if (s == 0) {
-            if (!Settings.System.canWrite(ctx)) {
-                if (end) grantWrite();
-                return;
+            if (!canWrite) {
+                canWrite = Settings.System.canWrite(ctx);
+                if (!canWrite) {
+                    if (end) grantWrite();
+                    return;
+                }
             }
             int b = Math.max(1, Math.round(255 * Core.nativeCurve(0, v)));
             if (b != lastB) {
                 lastB = b;
-                Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, b);
+                pendingBright = b;
+                U.bg().removeCallbacks(flushSliders);
+                U.bg().post(flushSliders);
             }
         } else {
             int idx = Math.round(v * maxVol);
             if (idx != lastVol) {
                 lastVol = idx;
-                try {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0);
-                } catch (Throwable ignored) {
-                }
+                pendingVol = idx;
+                U.bg().removeCallbacks(flushSliders);
+                U.bg().post(flushSliders);
             }
         }
     }
@@ -1534,6 +1560,11 @@ final class SheetView extends ViewGroup implements Choreographer.FrameCallback {
             flags[i] = n.clearable ? 1 : 0;
         }
         Core.nativeSetCards(nCards, ids, hs, flags, animate ? 1 : 0);
+        if (frameNs != 0) {
+            // Keep o[] aligned with the updated cards[] immediately (dt=0) so an async
+            // notification update never draws a mismatched frame before the next vsync.
+            Core.nativeFrame(frameNs, o);
+        }
         if (missing && !loadingIcons) loadIcons();
         kick();
     }

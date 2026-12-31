@@ -9,6 +9,7 @@ SDK="${SDK:-$HOME/Library/Android/sdk}"
 BT="$SDK/build-tools/36.0.0"
 PLATFORM="$SDK/platforms/android-36/android.jar"
 NDK_BIN="$SDK/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+R8="${R8:-$(command -v r8 || true)}"
 export PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
 # apksigner's bundled conscrypt trips a JDK 24+ native-access warning; silence it.
 export JAVA_TOOL_OPTIONS="--enable-native-access=ALL-UNNAMED"
@@ -33,8 +34,9 @@ if [ "${SKIP_TESTS:-0}" != 1 ]; then
     && grep -E "^test result" "$OLDPWD/build/test.log" )
 fi
 
-echo "==> [2/8] Rust core (aarch64-linux-android, no_std, opt-level=3, LTO)"
+echo "==> [2/8] Rust core (aarch64-linux-android, no_std, opt-level=s, LTO)"
 ( cd rust_core && \
+  RUSTFLAGS="-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--build-id=none" \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android33-clang" \
   cargo build --release --target aarch64-linux-android --quiet )
 SO=rust_core/target/aarch64-linux-android/release/$LIB
@@ -50,15 +52,23 @@ cp rust_helper/target/aarch64-linux-android/release/iosshell_helper iosshell_hel
 echo "==> [3/8] Resources (aapt2)"
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/base.apk -I "$PLATFORM" --manifest AndroidManifest.xml \
-    --min-sdk-version $MIN_SDK --target-sdk-version $TARGET_SDK --java build/gen build/res.zip
+    --min-sdk-version $MIN_SDK --target-sdk-version $TARGET_SDK --java build/gen \
+    --proguard build/aapt2.pro build/res.zip
 
 echo "==> [4/8] Java (javac --release 11)"
-javac --release 11 -encoding UTF-8 -Xlint:-options -XDstringConcat=inline -nowarn \
+javac --release 11 -g:none -encoding UTF-8 -Xlint:-options -XDstringConcat=inline -nowarn \
     -cp "$PLATFORM" -d build/classes $(find src build/gen -name '*.java')
 
-echo "==> [5/8] Dex (d8 --release)"
-"$BT/d8" --release --min-api $MIN_SDK --lib "$PLATFORM" --output build/dex \
-    $(find build/classes -name '*.class')
+if [ -n "$R8" ] && [ -f r8.pro ]; then
+  echo "==> [5/8] Shrink & Dex (r8 --release)"
+  "$R8" --release --min-api $MIN_SDK --lib "$PLATFORM" --output build/dex \
+      --pg-conf build/aapt2.pro --pg-conf r8.pro \
+      $(find build/classes -name '*.class')
+else
+  echo "==> [5/8] Dex (d8 --release)"
+  "$BT/d8" --release --min-api $MIN_SDK --lib "$PLATFORM" --output build/dex \
+      $(find build/classes -name '*.class')
+fi
 
 echo "==> [6/8] Package"
 cp build/base.apk build/unaligned.apk

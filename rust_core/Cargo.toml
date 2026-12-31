@@ -11,8 +11,8 @@ crate-type = ["cdylib"]
 panic = "abort"
 
 [profile.release]
-# 3, not "z": the frosted glass and the wallpaper's depth mask run image loops that must vectorise.
-opt-level = 3
+# "s" keeps LLVM auto-vectorization for the blur/frost loops while avoiding code-size bloat.
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

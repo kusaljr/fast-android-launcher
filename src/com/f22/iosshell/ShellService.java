@@ -101,6 +101,16 @@ public final class ShellService extends AccessibilityService {
         }
     }
 
+    /** Turns the screen off (used by LockActivity's inactivity timeout). */
+    static boolean lockScreen() {
+        ShellService s = inst;
+        try {
+            return s != null && s.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private WindowManager wm;
     private Strip left, right;
     private SheetView sheet;
@@ -628,12 +638,11 @@ public final class ShellService extends AccessibilityService {
             } catch (Throwable ignored) {
             }
         }
-        // Drop the sheet too (cached glass shapes, gradients, icon bitmaps, text layouts); it is
-        // rebuilt on the next pull-down. The GC is deliberate: this runs once, while idle.
-        sheet = null;
-        System.gc();
-        System.runFinalization();
-        // The teardown itself runs on the render thread: purge the heap once it has finished.
+        // Keep the lightweight SheetView + Glass paths warm so the next pull-down never stalls
+        // rebuilding 29 icon paths and re-binding system services on ACTION_DOWN; its heavy bitmaps
+        // (frost, cover, cards) were already freed in onDetachedFromWindow(). Also skip forced
+        // System.gc()/runFinalization() on the UI thread (caused 38+ ms stop-the-world hitches).
+        // The GPU teardown itself runs on the render thread: purge freed native pages once done.
         main.postDelayed(Core::nativeTrim, 1500);
     };
 

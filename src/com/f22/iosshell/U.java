@@ -13,6 +13,11 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.text.TextPaint;
 import android.view.Choreographer;
 import android.view.View;
@@ -281,6 +286,65 @@ final class U {
         }
 
         abstract void on(float v, boolean done);
+    }
+
+    private static Handler bgHandler;
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static CameraManager sharedCm;
+    private static volatile String sharedTorchId;
+    private static volatile boolean torchSearched;
+
+    /** Shared lightweight background handler for coalesced IPC writes (sliders, one-time probes). */
+    static synchronized Handler bg() {
+        if (bgHandler == null) {
+            HandlerThread t = new HandlerThread("shell-io");
+            t.start();
+            bgHandler = new Handler(t.getLooper());
+        }
+        return bgHandler;
+    }
+
+    /**
+     * Process-wide CameraManager from the application context. Avoids per-Activity CameraManager
+     * instances that spawn permanent CameraManager threads on Samsung One UI.
+     */
+    static CameraManager cameraManager(Context c) {
+        if (sharedCm == null && c != null) {
+            sharedCm = c.getApplicationContext().getSystemService(CameraManager.class);
+        }
+        return sharedCm;
+    }
+
+    static String torchId() {
+        return sharedTorchId;
+    }
+
+    /** Resolves the back-facing flash camera id once off the UI thread, then runs onReady on UI. */
+    static void torchIdAsync(Context c, Runnable onReady) {
+        if (torchSearched) {
+            if (onReady != null) onReady.run();
+            return;
+        }
+        final CameraManager cm = cameraManager(c);
+        if (cm == null) return;
+        bg().post(() -> {
+            if (!torchSearched) {
+                try {
+                    for (String id : cm.getCameraIdList()) {
+                        CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                        Boolean fl = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                        Integer face = cc.get(CameraCharacteristics.LENS_FACING);
+                        if (Boolean.TRUE.equals(fl) && face != null && face == CameraCharacteristics.LENS_FACING_BACK) {
+                            sharedTorchId = id;
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                torchSearched = true;
+            }
+            if (onReady != null) mainHandler.post(onReady);
+        });
     }
 
     private U() {}

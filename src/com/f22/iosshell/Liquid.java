@@ -44,22 +44,32 @@ final class Liquid {
             + "  return min(x, y) - h * h * k * 0.25; }"
             + "float gleam(float d, float2 n) {"
             + "  float s = smoothstep(-1.9 * look.w, -0.5 * look.w, d);"
-            + "  return s * (0.09 + 0.62 * pow(abs(dot(n, float2(-0.447, -0.894))), 3.0)); }"
+            + "  float g = abs(dot(n, float2(-0.447, -0.894)));"
+            + "  return s * (0.09 + 0.62 * g * g * g); }"
             + "half4 main(float2 p) {"
             + "  float d = body(p), l = on.y > 0.0 ? box(p, lens, on.x) : 10000.0;"
             + "  float o = min(d, l);"
             + "  if (o > 0.5) return half4(0.0);"
-            + "  float2 n = float2(body(p + float2(1.0, 0.0)) - d, body(p + float2(0.0, 1.0)) - d);"
             + "  float t = clamp(1.0 + d / look.x, 0.0, 1.0);"
-            + "  float2 q = p - n * (1.0 - sqrt(1.0 - t * t)) * look.y;"
-            + "  float light = gleam(d, n) + 0.05 * t * t * t;"
+            + "  float2 q = p;"
+            + "  float light = 0.0;"
+            + "  if (t > 0.0) {"
+            + "    float2 n = float2(body(p + float2(1.0, 0.0)) - d, body(p + float2(0.0, 1.0)) - d);"
+            + "    q = p - n * (1.0 - sqrt(1.0 - t * t)) * look.y;"
+            + "    light = gleam(d, n) + 0.05 * t * t * t;"
+            + "  }"
             + "  float within = clamp(0.5 - l, 0.0, 1.0) * on.y;"
             + "  if (within > 0.0 && on.z > 0.004) {"
-            + "    float2 m = float2(box(p + float2(1.0, 0.0), lens, on.x) - l, box(p + float2(0.0, 1.0), lens, on.x) - l);"
             + "    float u = clamp(1.0 + l / look.x, 0.0, 1.0);"
-            + "    float2 z = lens.xy + (p - lens.xy) * 0.9 - m * (1.0 - sqrt(1.0 - u * u)) * look.y;"
+            + "    float2 z = lens.xy + (p - lens.xy) * 0.9;"
+            + "    float llight = 0.0;"
+            + "    if (u > 0.0) {"
+            + "      float2 m = float2(box(p + float2(1.0, 0.0), lens, on.x) - l, box(p + float2(0.0, 1.0), lens, on.x) - l);"
+            + "      z -= m * (1.0 - sqrt(1.0 - u * u)) * look.y;"
+            + "      llight = gleam(l, m) * 1.25 + 0.07 * u * u * u;"
+            + "    }"
             + "    q = mix(q, z, on.z * within);"
-            + "    light = mix(light, gleam(l, m) * 1.25 + 0.07 * u * u * u, on.z * within);"
+            + "    light = mix(light, llight, on.z * within);"
             + "  }"
             + "  float3 c = float3(back.eval(q).rgb);"
             + "  c = mix(float3(dot(c, float3(0.3, 0.59, 0.11))), c, look.z);"
@@ -80,6 +90,7 @@ final class Liquid {
     /** How far the frost reaches, in px, and the box of the node on the page: only what the glass covers. */
     private final float soft;
     private int bl, bt, br, bb;
+    private float recX = Float.NaN, recY = Float.NaN;
     /** Every uniform as it stands, and as the effect was last made with. */
     private final float[] u = new float[31], was = new float[31];
     private final float[] v2 = new float[4], v3 = new float[3];
@@ -188,6 +199,11 @@ final class Liquid {
      * whenever that page has moved: it is drawn anew, but the program and its shapes only when they changed.
      */
     void draw(Canvas c, int w, int h, float x, float y, Behind behind) {
+        draw(c, w, h, x, y, behind, true, false);
+    }
+
+    /** Same as {@link #draw}, skipping re-recording {@code behind} when it has not changed. */
+    void draw(Canvas c, int w, int h, float x, float y, Behind behind, boolean behindChanged, boolean fullBox) {
         if (!ON || node == null || !c.isHardwareAccelerated()) {
             plain(c, u[0] - u[2], u[1] - u[3], u[0] + u[2], u[1] + u[3], u[8], tinted());
             if (u[6] > 0) plain(c, u[4] - u[6], u[5] - u[7], u[4] + u[6], u[5] + u[7], u[9], tinted());
@@ -197,26 +213,39 @@ final class Liquid {
             }
             return;
         }
-        bl = bt = Integer.MAX_VALUE;
-        br = bb = Integer.MIN_VALUE;
-        reach(0, soft + 2 + u[10] * 0.25f);
-        reach(4, soft + 2 + u[10] * 0.25f);
-        if (u[24] > 0) reach(19, soft + 2);
-        bl = Math.max(bl, 0);
-        bt = Math.max(bt, 0);
-        br = Math.min(br, w);
-        bb = Math.min(bb, h);
+        if (fullBox) {
+            bl = 0;
+            bt = 0;
+            br = w;
+            bb = h;
+        } else {
+            bl = bt = Integer.MAX_VALUE;
+            br = bb = Integer.MIN_VALUE;
+            reach(0, soft + 2 + u[10] * 0.25f);
+            reach(4, soft + 2 + u[10] * 0.25f);
+            if (u[24] > 0) reach(19, soft + 2);
+            bl = Math.max(bl, 0);
+            bt = Math.max(bt, 0);
+            br = Math.min(br, w);
+            bb = Math.min(bb, h);
+        }
         if (br <= bl || bb <= bt) return;
-        if (node.setPosition(bl, bt, br, bb)) was[0] = Float.NaN; // the shapes are measured from its corner
-        if (!node.hasDisplayList() || !java.util.Arrays.equals(u, was)) {
+        boolean moved = node.setPosition(bl, bt, br, bb);
+        if (moved) was[0] = Float.NaN; // the shapes are measured from its corner
+        boolean had = node.hasDisplayList();
+        if (!had || !java.util.Arrays.equals(u, was)) {
             System.arraycopy(u, 0, was, 0, u.length);
             send();
             node.setRenderEffect(RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(sh, "back"), blur));
         }
-        Canvas n = node.beginRecording();
-        n.translate(-x - bl, -y - bt);
-        behind.draw(n, y + bt, y + bb);
-        node.endRecording();
+        if (!had || moved || behindChanged || x != recX || y != recY) {
+            recX = x;
+            recY = y;
+            Canvas n = node.beginRecording();
+            n.translate(-x - bl, -y - bt);
+            behind.draw(n, y + bt, y + bb);
+            node.endRecording();
+        }
         c.drawRenderNode(node);
     }
 

@@ -43,7 +43,7 @@ final class Dock extends FrameLayout implements Choreographer.FrameCallback {
     private final float[] o = new float[Core.DOCK_OUT];
     final EditText field;
     private final AppAct a;
-    private boolean running, clear;
+    private boolean running, clear, behindDirty = true;
     private long last;
     int sel;
     boolean searching;
@@ -144,7 +144,7 @@ final class Dock extends FrameLayout implements Choreographer.FrameCallback {
         running = (Core.nativeDock(6, dt, 0, o) & 1) != 0 && isAttachedToWindow();
         field.setAlpha(o[19]);
         if (!searching && o[19] == 0 && field.getVisibility() == VISIBLE) field.setVisibility(INVISIBLE);
-        invalidate();
+        super.invalidate();
         if (running) Choreographer.getInstance().postFrameCallback(this);
     }
 
@@ -156,18 +156,23 @@ final class Dock extends FrameLayout implements Choreographer.FrameCallback {
     }
 
     @Override
+    public void invalidate() {
+        behindDirty = true;
+        super.invalidate();
+    }
+
+    @Override
     protected void onDraw(Canvas c) {
         float d = U.d;
         if (!T.dark) {
-            Ui.fill.setColor(0xFFF4F4F6);
-            Ui.fill.setShadowLayer(14 * d, 0, 5 * d, 0x2E000000);
-            c.drawRoundRect(o[0] - o[2] + d, o[1] - o[3] + d, o[0] + o[2] - d, o[1] + o[3] - d, o[4], o[4], Ui.fill);
-            c.drawRoundRect(o[5] - o[7] + d, o[6] - o[8] + d, o[5] + o[7] - d, o[6] + o[8] - d, o[9], o[9], Ui.fill);
-            Ui.fill.clearShadowLayer();
+            Ui.shadow(c, o[0] - o[2] + d, o[1] - o[3] + d, o[0] + o[2] - d, o[1] + o[3] - d, o[4], 4 * d, 4.5f * d, 0.14f);
+            Ui.shadow(c, o[5] - o[7] + d, o[6] - o[8] + d, o[5] + o[7] - d, o[6] + o[8] - d, o[9], 4 * d, 4.5f * d, 0.14f);
         }
         glass.a(o[0], o[1], o[2], o[3], o[4]).b(o[5], o[6], o[7], o[8], o[9], o[10])
                 .lens(o[11], o[12], o[13], o[14], o[15], o[16], o[17], T.dark ? 0x30FFFFFF : 0x17000000);
-        glass.draw(c, getWidth(), getHeight(), 0, getTop() + getTranslationY(), host);
+        boolean dirty = behindDirty;
+        behindDirty = false;
+        glass.draw(c, getWidth(), getHeight(), 0, getTop() + getTranslationY(), host, dirty, false);
         int idle = T.dark ? 0xFFEDEDF2 : 0xFF2C2C2E;
         if (o[18] > 0.01f) {
             for (int i = 0; i < glyphs.length; i++) {
@@ -409,10 +414,7 @@ final class Top extends View {
         if (on < 0.02f) return;
         float g = (1 + 0.12f * b.press[0]) * on, hw = b.hw * g, hh = 21 * U.d * g;
         if (!T.dark) { // white on white: only its shadow tells it from the page
-            Ui.fill.setColor(0xFFFFFFFF);
-            Ui.fill.setShadowLayer(9 * U.d, 0, 2.5f * U.d, U.alpha(0xFF000000, 0.13f * U.clamp(on, 0, 1)));
-            c.drawRoundRect(b.cx - hw, cy() - hh, b.cx + hw, cy() + hh, hh, hh, Ui.fill);
-            Ui.fill.clearShadowLayer();
+            Ui.shadow(c, b.cx - hw, cy() - hh, b.cx + hw, cy() + hh, hh, 2 * U.d, 3 * U.d, 0.10f * U.clamp(on, 0, 1));
         }
         Liquid.plain(c, b.cx - hw, cy() - hh, b.cx + hw, cy() + hh, hh, b.fill != 0 ? b.fill : T.dark ? 0xD91F1F22 : 0xE6FFFFFF);
     }
@@ -626,14 +628,12 @@ final class Menu extends View {
         int bw = (int) (2 * to[2] + 2 * m), bh = (int) (2 * to[3] + 2 * m);
         float x = (int) (to[0] - bw / 2f), y = (int) (to[1] - bh / 2f);
         c.drawColor(U.alpha(0xFF000000, 0.16f * q));
-        Ui.fill.setColor(T.dark ? 0xFF1C1C1E : 0xFFF4F4F6);
-        Ui.fill.setShadowLayer(22 * d, 0, 8 * d, U.alpha(0xFF000000, 0.3f * q));
-        c.drawRoundRect(cx - hw + d, cy - hh + d, cx + hw - d, cy + hh - d, r, r, Ui.fill);
-        Ui.fill.clearShadowLayer();
+        Ui.shadow(c, cx - hw + d, cy - hh + d, cx + hw - d, cy + hh - d, r, 6 * d, 7 * d, 0.22f * q);
         c.save();
         c.translate(x, y);
         glass.a(cx - x, cy - y, hw, hh, r);
-        glass.draw(c, bw, bh, x, y, behind);
+        // The page behind an open menu never moves: record & blur it once across the full box.
+        glass.draw(c, bw, bh, x, y, behind, false, true);
         c.restore();
         float al = U.clamp((p - 0.35f) / 0.5f, 0, 1);
         if (al <= 0) return;

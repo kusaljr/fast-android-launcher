@@ -72,6 +72,7 @@ public final class InCallActivity extends AppAct {
         view.arrive(!lock);
         visible = true;
         CallService.listener = this::changed;
+        CallRecorder.setListener(view::invalidate);
         changed();
         Island.sync();
     }
@@ -80,6 +81,7 @@ public final class InCallActivity extends AppAct {
     protected void onStop() {
         visible = false;
         CallService.listener = null;
+        CallRecorder.setListener(null);
         ui.removeCallbacks(gone);
         view.rest();
         super.onStop();
@@ -184,7 +186,7 @@ public final class InCallActivity extends AppAct {
 /** Everything on the call screen, drawn on one canvas. What moves is worked out in Rust (phone.rs). */
 final class CallView extends View implements Edge, Choreographer.FrameCallback {
     private static final int MUTE = 1, KEYS = 2, AUDIO = 3, ADD = 4, HOLD = 5, CONTACTS = 6, END = 7, ACCEPT = 8,
-            DECLINE = 9, REMIND = 10, MESSAGE = 11, HIDE = 12, DTMF = 100;
+            DECLINE = 9, REMIND = 10, MESSAGE = 11, HIDE = 12, REC = 13, DTMF = 100;
     private static final String PAD = "123456789*0#";
     private static final String[] LETTERS = {"", "A B C", "D E F", "G H I", "J K L", "M N O", "P Q R S", "T U V", "W X Y Z", "", "+", ""};
     private static final int WHITE = 0xFFFFFFFF, BLACK = 0xFF000000, CLEAR = 0x2EFFFFFF, RED = 0xF2FF3B30, GREEN = 0xF530D158;
@@ -654,6 +656,22 @@ final class CallView extends View implements Edge, Choreographer.FrameCallback {
         if (rad > 2 * d) drop.draw(c, name, back == null ? null : back.face, x, y, rad, time, amp * U.clamp(grown, 0, 1));
 
         float top = insetT + 40 * d;
+        if (al > 0.02f && !ended && cur != null && st == Call.STATE_ACTIVE && cur.getDetails().getConnectTimeMillis() > 0) {
+            boolean rec = CallRecorder.isRecording();
+            String recTxt = rec ? Core.time(CallRecorder.elapsedNanos(), Core.FMT_CALL) : "Rec";
+            Ui.font(13, U.semi, U.alpha(WHITE, 0.94f * al), Paint.Align.LEFT);
+            float tw = Ui.tp.measureText(recTxt);
+            float ph = 30 * d, pw = tw + 34 * d, rx = 16 * d, ry = insetT + 10 * d;
+            float psc = 1 + 0.06f * press[REC][0];
+            float rcx = rx + pw / 2, rcy = ry + ph / 2;
+            glass.face(c, rcx, rcy, pw / 2 * psc, ph / 2 * psc, ph / 2 * psc,
+                    al(rec ? 0x66FF3B30 : CLEAR, al), press[REC][0]);
+            float pulse = rec ? 0.55f + 0.45f * (float) Math.sin((System.currentTimeMillis() % 1200) * Math.PI * 2 / 1200.0) : 0.7f;
+            Ui.fill.setColor(U.alpha(0xFFFF3B30, pulse * al));
+            c.drawCircle(rx + 14 * d, rcy, 4.5f * d, Ui.fill);
+            c.drawText(recTxt, rx + 25 * d, rcy + 4.5f * d, Ui.tp);
+            hit(REC, rcx, rcy, Math.max(pw / 2, ph / 2) + 8 * d);
+        }
         if (act != null && held != null && ring == null) {
             Ui.font(14, U.medium, U.alpha(WHITE, 0.6f * al), Paint.Align.CENTER);
             c.drawText("ON HOLD  \u00B7  " + CallService.name(a, held), w / 2, insetT + 20 * d, Ui.tp);
@@ -865,6 +883,11 @@ final class CallView extends View implements Edge, Choreographer.FrameCallback {
                     case DECLINE: CallService.decline(null); break;
                     case REMIND: a.remind(); break;
                     case MESSAGE: a.message(); break;
+                    case REC: {
+                        Call cur = CallService.current();
+                        if (cur != null) CallRecorder.toggle(a, cur, name, CallService.number(cur), CallService.isIncoming(cur));
+                        break;
+                    }
                     default: break;
                 }
                 return true;

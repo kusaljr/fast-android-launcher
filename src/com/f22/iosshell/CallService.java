@@ -39,6 +39,7 @@ public final class CallService extends InCallService {
     /** The in-call screen, when it is up. */
     static Runnable listener;
     private static final HashMap<Call, Person> who = new HashMap<>();
+    private static final HashMap<Call, Boolean> dirIn = new HashMap<>();
     private static final Handler main = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock prox;
     private String noteKey = "";
@@ -136,6 +137,10 @@ public final class CallService extends InCallService {
         if (!n.isEmpty()) return Tel.pretty(n);
         String cn = c.getDetails().getCallerDisplayName();
         return cn != null && !cn.isEmpty() ? cn : "No Caller ID";
+    }
+
+    static boolean isIncoming(Call c) {
+        return c != null && Boolean.TRUE.equals(dirIn.get(c));
     }
 
     /** Nanoseconds since the call connected, or -1 before it has. */
@@ -256,8 +261,10 @@ public final class CallService extends InCallService {
     @Override
     public void onDestroy() {
         if (inst == this) inst = null;
+        CallRecorder.stop();
         calls.clear();
         who.clear();
+        dirIn.clear();
         proximity(false);
         getSystemService(NotificationManager.class).cancel(NOTE);
         notifyAll(this);
@@ -272,6 +279,7 @@ public final class CallService extends InCallService {
     @Override
     public void onCallAdded(Call call) {
         calls.add(call);
+        dirIn.put(call, state(call) == Call.STATE_RINGING);
         call.registerCallback(cb, main);
         U.ensure(this);
         Faces.call(this, person(this, call), name(this, call), null);
@@ -286,6 +294,8 @@ public final class CallService extends InCallService {
         call.unregisterCallback(cb);
         calls.remove(call);
         who.remove(call);
+        dirIn.remove(call);
+        if (active() == null && held() == null) CallRecorder.stop();
         if (calls.isEmpty()) Faces.over();
         sync();
     }
@@ -310,6 +320,11 @@ public final class CallService extends InCallService {
         notifyAll(this);
         Call c = current();
         Call live = active();
+        if (live != null && state(live) == Call.STATE_ACTIVE && live.getDetails().getConnectTimeMillis() > 0) {
+            CallRecorder.onCallActive(this, live, name(this, live), number(live), isIncoming(live));
+        } else if (live == null && held() == null) {
+            CallRecorder.stop();
+        }
         boolean ear = route() == CallAudioState.ROUTE_EARPIECE;
         proximity(live != null && ear && ringing() == null && state(live) != Call.STATE_SELECT_PHONE_ACCOUNT);
         NotificationManager nm = getSystemService(NotificationManager.class);

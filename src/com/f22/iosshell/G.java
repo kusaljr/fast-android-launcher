@@ -28,6 +28,9 @@ final class G {
     private static final Paint s = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Path p = new Path();
     private static final RectF r = new RectF();
+    private static final int[] cornerKey = new int[8];
+    private static final CornerPathEffect[] cornerVal = new CornerPathEffect[8];
+    private static int cornerNext;
     private static Drawable phone;
 
     static {
@@ -45,6 +48,27 @@ final class G {
         c.drawArc(r, start, sweep, false, s);
     }
 
+    private static CornerPathEffect corner(float rad) {
+        int key = Math.max(1, Math.round(rad * 4));
+        for (int i = 0; i < cornerKey.length; i++) {
+            if (cornerKey[i] == key) return cornerVal[i];
+        }
+        CornerPathEffect e = new CornerPathEffect(key * 0.25f);
+        cornerKey[cornerNext] = key;
+        cornerVal[cornerNext] = e;
+        cornerNext = (cornerNext + 1) % cornerKey.length;
+        return e;
+    }
+
+    private static void poly(Canvas c, Paint paint, boolean close, float x0, float y0, float x1, float y1, float x2, float y2) {
+        p.rewind();
+        p.moveTo(x0, y0);
+        p.lineTo(x1, y1);
+        p.lineTo(x2, y2);
+        if (close) p.close();
+        c.drawPath(p, paint);
+    }
+
     private static void poly(Canvas c, Paint paint, boolean close, float... xy) {
         p.rewind();
         p.moveTo(xy[0], xy[1]);
@@ -55,7 +79,7 @@ final class G {
 
     /** The same with round corners, as SF Symbols have them. */
     private static void bend(Canvas c, boolean close, float rad, float... xy) {
-        s.setPathEffect(new CornerPathEffect(rad));
+        s.setPathEffect(corner(rad));
         poly(c, s, close, xy);
         s.setPathEffect(null);
     }
